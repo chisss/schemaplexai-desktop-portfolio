@@ -1,0 +1,6 @@
+rust_input: crate::api
+rust_root: ../native/
+dart_output: lib/generated/rust
+type_64bit_int: true
+parse_const: true
+

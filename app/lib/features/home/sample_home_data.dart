@@ -1,0 +1,355 @@
+import 'package:schemaplexai_desktop/features/home/home_snapshot.dart';
+
+const sampleHomeSnapshot = HomeSnapshot(
+  projects: [
+    ProjectSummary(
+      id: 'project_billing',
+      name: 'Billing Service',
+      path: '/workspace/billing',
+      status: 'indexed 82%',
+      pendingCount: 3,
+    ),
+    ProjectSummary(
+      id: 'project_retail_dashboard',
+      name: 'Retail Dashboard',
+      path: '/workspace/retail-dashboard',
+      status: 'recently opened',
+      pendingCount: 2,
+    ),
+    ProjectSummary(
+      id: 'project_data_pipeline',
+      name: 'Data Pipeline',
+      path: '/workspace/data-pipeline',
+      status: 'schema connected',
+      pendingCount: 1,
+    ),
+  ],
+  conversations: [
+    ConversationSummary(
+      id: 'conv_refactor_order_api',
+      title: 'Refactor order API',
+      projectName: 'Billing Service',
+      updatedAt: '2026-05-20T09:00:00+08:00',
+    ),
+    ConversationSummary(
+      id: 'conv_write_test_plan',
+      title: 'Write test plan',
+      projectName: 'Retail Dashboard',
+      updatedAt: '2026-05-20T08:30:00+08:00',
+    ),
+    ConversationSummary(
+      id: 'conv_schema_drift',
+      title: 'Inspect schema drift',
+      projectName: 'Data Pipeline',
+      updatedAt: '2026-05-20T08:00:00+08:00',
+    ),
+  ],
+  pendingActions: [
+    PendingAction(
+      id: 'act_file_patch',
+      title: 'Approve file patch',
+      scope: 'lib/orders/orders_service.dart',
+      risk: RiskLevel.medium,
+    ),
+    PendingAction(
+      id: 'act_review_test_output',
+      title: 'Review test output',
+      scope: 'integration suite failed on 1 case',
+      risk: RiskLevel.low,
+    ),
+    PendingAction(
+      id: 'act_check_sql_risk',
+      title: 'Check SQL risk',
+      scope: 'write query is blocked by policy',
+      risk: RiskLevel.high,
+    ),
+  ],
+  roleWorkflows: [
+    RoleWorkflowProfile(
+      id: 'product_manager',
+      roleName: 'Product Manager',
+      taskMode: 'spec',
+      headline: 'Requirement to Spec',
+      description:
+          'Turn product intent into a scoped spec draft with acceptance gates.',
+      contextSummary:
+          'Uses project, conversation, and approval context before drafting.',
+      sourceCapability: 'SpecCreate, SpecEditor, SpecWorkflowRuntimeService',
+      primaryArtifact: 'Spec draft',
+      approvalSummary: '1 spec review gate',
+      suggestedPrompt:
+          'Draft a product spec for the selected project, including goal, requirements, acceptance checks, risks, and open questions.',
+      risk: RiskLevel.low,
+      pendingCount: 1,
+      steps: [
+        RoleWorkflowStep(
+            label: 'Collect intent',
+            detail: 'Project and conversation context',
+            status: 'Ready'),
+        RoleWorkflowStep(
+            label: 'Draft spec',
+            detail: 'Goal, requirements, acceptance',
+            status: 'Queued'),
+        RoleWorkflowStep(
+            label: 'Review gate',
+            detail: 'Human approval before execution',
+            status: 'Waiting'),
+      ],
+    ),
+    RoleWorkflowProfile(
+      id: 'backend_fullstack_engineer',
+      roleName: 'Backend / Full-stack Engineer',
+      taskMode: 'project',
+      headline: 'Task to Patch',
+      description:
+          'Plan a code change, preview the diff, then request explicit approval.',
+      contextSummary:
+          'Reads local files and execution trace before any file write.',
+      sourceCapability: 'AgentRuntime, DiffPreview, PendingToolApprovalService',
+      primaryArtifact: 'Patch plan',
+      approvalSummary: 'File write approval required',
+      suggestedPrompt:
+          'Plan the backend or full-stack change for the selected project, identify files, risks, and verification commands before editing.',
+      risk: RiskLevel.medium,
+      pendingCount: 2,
+      steps: [
+        RoleWorkflowStep(
+            label: 'Inspect context',
+            detail: 'Read-only project scan',
+            status: 'Ready'),
+        RoleWorkflowStep(
+            label: 'Prepare diff',
+            detail: 'Patch preview and risk labels',
+            status: 'Queued'),
+        RoleWorkflowStep(
+            label: 'Approve write',
+            detail: 'Explicit file patch gate',
+            status: 'Waiting'),
+      ],
+    ),
+    RoleWorkflowProfile(
+      id: 'qa_engineer',
+      roleName: 'QA Engineer',
+      taskMode: 'test',
+      headline: 'Change to Tests',
+      description:
+          'Convert a change request into a safe test plan and captured result.',
+      contextSummary:
+          'Uses quality issues, no-shell command planning, and test results.',
+      sourceCapability:
+          'QualityOverview, QualityGateEvaluator, TestCommandRunner',
+      primaryArtifact: 'Test plan',
+      approvalSummary: 'Shell command approval required',
+      suggestedPrompt:
+          'Create a QA plan for the selected project, list focused test commands, expected signals, and quality gate decisions.',
+      risk: RiskLevel.medium,
+      pendingCount: 1,
+      steps: [
+        RoleWorkflowStep(
+            label: 'Map change',
+            detail: 'Quality issue and affected area',
+            status: 'Ready'),
+        RoleWorkflowStep(
+            label: 'Plan commands',
+            detail: 'No-shell invocation preview',
+            status: 'Queued'),
+        RoleWorkflowStep(
+            label: 'Capture result',
+            detail: 'Pass/fail summary and gate',
+            status: 'Waiting'),
+      ],
+    ),
+    RoleWorkflowProfile(
+      id: 'data_engineer',
+      roleName: 'Data Engineer',
+      taskMode: 'database',
+      headline: 'Schema to Safe SQL',
+      description:
+          'Inspect schema context and draft read-only SQL with risk review.',
+      contextSummary:
+          'Uses schema snapshots, Text2SQL draft, and SQL risk gates.',
+      sourceCapability:
+          'DatabaseText2Sql, DatabaseSourceService, SQL risk policy',
+      primaryArtifact: 'SQL draft',
+      approvalSummary: 'Write SQL blocked',
+      suggestedPrompt:
+          'Draft a safe SQL analysis for the selected project, reference available schema, explain tables, and block destructive statements.',
+      risk: RiskLevel.high,
+      pendingCount: 1,
+      steps: [
+        RoleWorkflowStep(
+            label: 'Load schema',
+            detail: 'Tables, relations, and columns',
+            status: 'Ready'),
+        RoleWorkflowStep(
+            label: 'Draft SQL',
+            detail: 'Read-only Text2SQL proposal',
+            status: 'Queued'),
+        RoleWorkflowStep(
+            label: 'Risk review',
+            detail: 'Destructive SQL blocked',
+            status: 'Waiting'),
+      ],
+    ),
+  ],
+);
+
+const sampleModelRuntimeSnapshot = ModelRuntimeSnapshot(
+  defaultModelId: 'model-gpt-41',
+  activeRouteId: 'route-general-reasoning',
+  updatedAt: '2026-05-29T15:05:00+08:00',
+  models: [
+    AiModelProfile(
+      id: 'model-gpt-41',
+      name: 'GPT-4.1 Turbo',
+      provider: 'OpenAI',
+      providerCode: 'openai',
+      protocol: 'openai',
+      modelId: 'gpt-4.1',
+      useCase: 'general_reasoning',
+      status: 'active',
+      healthStatus: AiModelHealthStatus.healthy,
+      lastTestStatus: 'success',
+      lastTestLatencyMs: 842,
+      runtimeRequestCount1M: 18,
+      runtimeErrorRateBasisPoints: 120,
+      runtimeP95LatencyMs: 1480,
+      inputPricePerThousandTokensMicros: 10000,
+      outputPricePerThousandTokensMicros: 30000,
+      maxTokens: 4096,
+      contextWindowTokens: 32768,
+      timeoutSeconds: 60,
+      retryCount: 2,
+      supportedReasoningEfforts: 'low,medium,high',
+      multimodal: true,
+    ),
+    AiModelProfile(
+      id: 'model-claude-sonnet',
+      name: 'Claude Sonnet',
+      provider: 'Anthropic',
+      providerCode: 'anthropic',
+      protocol: 'anthropic',
+      modelId: 'claude-sonnet',
+      useCase: 'code_generation',
+      status: 'active',
+      healthStatus: AiModelHealthStatus.healthy,
+      lastTestStatus: 'success',
+      lastTestLatencyMs: 910,
+      runtimeRequestCount1M: 11,
+      runtimeErrorRateBasisPoints: 80,
+      runtimeP95LatencyMs: 1620,
+      inputPricePerThousandTokensMicros: 8000,
+      outputPricePerThousandTokensMicros: 24000,
+      maxTokens: 8192,
+      contextWindowTokens: 200000,
+      timeoutSeconds: 75,
+      retryCount: 2,
+      supportedReasoningEfforts: 'medium,high',
+      multimodal: true,
+    ),
+    AiModelProfile(
+      id: 'model-deepseek-coder',
+      name: 'DeepSeek Coder',
+      provider: 'DeepSeek',
+      providerCode: 'deepseek',
+      protocol: 'openai',
+      modelId: 'deepseek-coder',
+      useCase: 'code_generation',
+      status: 'active',
+      healthStatus: AiModelHealthStatus.degraded,
+      lastTestStatus: 'timeout',
+      lastTestLatencyMs: 30250,
+      runtimeRequestCount1M: 4,
+      runtimeErrorRateBasisPoints: 860,
+      runtimeP95LatencyMs: 30120,
+      inputPricePerThousandTokensMicros: 2000,
+      outputPricePerThousandTokensMicros: 8000,
+      maxTokens: 4096,
+      contextWindowTokens: 32768,
+      timeoutSeconds: 45,
+      retryCount: 1,
+      supportedReasoningEfforts: 'low,medium',
+      multimodal: false,
+    ),
+  ],
+  groups: [
+    AiModelGroupProfile(
+      id: 'group-general-fallback',
+      name: 'General reasoning fallback',
+      description: 'Primary reasoning model with code-capable fallback.',
+      routingStrategy: AiModelRoutingStrategy.manual,
+      status: 'active',
+      useCase: 'general_reasoning',
+      modelIds: ['model-gpt-41', 'model-claude-sonnet'],
+    ),
+    AiModelGroupProfile(
+      id: 'group-code-performance',
+      name: 'Code generation performance',
+      description:
+          'Prefer the lowest-latency healthy code model, then degrade safely.',
+      routingStrategy: AiModelRoutingStrategy.byPerformance,
+      status: 'active',
+      useCase: 'code_generation',
+      modelIds: ['model-claude-sonnet', 'model-deepseek-coder'],
+    ),
+    AiModelGroupProfile(
+      id: 'group-budget-safe',
+      name: 'Budget safe fallback',
+      description:
+          'Prefer lower token cost first, then fall back to higher-capacity models.',
+      routingStrategy: AiModelRoutingStrategy.byPrice,
+      status: 'active',
+      useCase: 'cost_budget',
+      modelIds: [
+        'model-deepseek-coder',
+        'model-claude-sonnet',
+        'model-gpt-41',
+      ],
+    ),
+  ],
+  routes: [
+    AiModelRoutePlan(
+      id: 'route-general-reasoning',
+      name: 'General reasoning route',
+      matchDimension: 'task_type',
+      primaryModelId: 'model-gpt-41',
+      fallbackModelIds: ['model-claude-sonnet', 'model-deepseek-coder'],
+      triggerSummary: 'Fallback on timeout > 30s or error rate >= 20%.',
+      status: 'active',
+    ),
+    AiModelRoutePlan(
+      id: 'route-cost-budget',
+      name: 'Cost budget guard',
+      matchDimension: 'cost_budget',
+      primaryModelId: 'model-deepseek-coder',
+      fallbackModelIds: ['model-claude-sonnet', 'model-gpt-41'],
+      triggerSummary: 'Prefer lower-cost model when budget utilization >= 80%.',
+      status: 'active',
+    ),
+  ],
+  budget: ModelBudgetProfile(
+    id: 'budget-project-monthly',
+    name: 'Project monthly budget',
+    budgetLevel: 'project',
+    targetName: 'Billing Service',
+    budgetCycle: 'monthly',
+    currency: 'USD',
+    budgetAmountCents: 12000,
+    usedAmountCents: 9600,
+    remainingAmountCents: 2400,
+    usageRateBasisPoints: 8000,
+    alertThresholdBasisPoints: 8000,
+    hardLimitBasisPoints: 10000,
+    projectedRequestCents: 140,
+    strategy: BudgetAdmissionStrategy.alert,
+    allowed: true,
+    actionRequired: true,
+    routeId: 'route-cost-budget',
+    fallbackGroupId: 'group-budget-safe',
+    message:
+        'Budget usage is at 80%; use the cost_budget route before approving high-cost models.',
+    cycleStart: '2026-05-01T00:00:00+08:00',
+    cycleEnd: '2026-05-31T23:59:59+08:00',
+    updatedAt: '2026-05-29T15:20:00+08:00',
+  ),
+);
