@@ -1,6 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# 企业客户端默认仅连接 Server；旧原生桥保留为显式兼容构建选项。
+if [[ "${SCHEMAPLEX_LEGACY_NATIVE:-0}" != "1" ]]; then
+  echo "Enterprise Desktop: legacy native framework is disabled"
+  exit 0
+fi
+
 APP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ROOT_DIR="$(cd "$APP_DIR/.." && pwd)"
 NATIVE_DIR="$ROOT_DIR/native"

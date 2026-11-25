@@ -9,7 +9,7 @@ class MainFlutterWindow: NSWindow {
     self.setFrame(windowFrame, display: true)
     self.title = "SchemaPlexAI Desktop"
     self.isRestorable = false
-    self.minSize = NSSize(width: 1080, height: 700)
+    self.minSize = NSSize(width: 640, height: 600)
 
     RegisterGeneratedPlugins(registry: flutterViewController)
 

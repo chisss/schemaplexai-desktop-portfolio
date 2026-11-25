@@ -5,7 +5,7 @@ MODE="${1:-run}"
 APP_NAME="schemaplexai_desktop"
 PROJECT_NAME="SchemaPlexAI Desktop"
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-FLUTTER_BIN="${FLUTTER_BIN:-/Users/sunwei/Tool/flutter/bin/flutter}"
+FLUTTER_BIN="${FLUTTER_BIN:-}"
 BUILD_CONFIGURATION="${BUILD_CONFIGURATION:-Debug}"
 BUILD_FLAG="--debug"
 

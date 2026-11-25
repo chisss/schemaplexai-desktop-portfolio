@@ -2,9 +2,23 @@ import Cocoa
 import FlutterMacOS
 
 @main
-class AppDelegate: FlutterAppDelegate {
+class AppDelegate: FlutterAppDelegate, NSMenuItemValidation {
   private let defaultWindowSize = NSSize(width: 1440, height: 900)
   private var fallbackWindow: NSWindow?
+  private weak var configuredWindow: NSWindow?
+  private var settingsChannel: FlutterMethodChannel?
+  private var workspaceAvailable = false
+
+  @IBAction func openWorkspaceSettings(_ sender: Any?) {
+    settingsChannel?.invokeMethod("openSettings", arguments: nil)
+  }
+
+  func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+    if menuItem.action == #selector(openWorkspaceSettings(_:)) {
+      return workspaceAvailable
+    }
+    return true
+  }
 
   override func applicationDidFinishLaunching(_ notification: Notification) {
     NSApp.setActivationPolicy(.regular)
@@ -59,9 +73,28 @@ class AppDelegate: FlutterAppDelegate {
 
     window.title = "SchemaPlexAI Desktop"
     window.isRestorable = false
-    window.minSize = NSSize(width: 1080, height: 700)
+    window.minSize = NSSize(width: 640, height: 600)
     window.collectionBehavior.insert(.moveToActiveSpace)
 
+    if configuredWindow === window {
+      window.makeKeyAndOrderFront(nil)
+      return
+    }
+    configuredWindow = window
+    if let flutter = window.contentViewController as? FlutterViewController {
+      let channel = FlutterMethodChannel(
+        name: "schemaplex/workspace-menu", binaryMessenger: flutter.engine.binaryMessenger)
+      settingsChannel = channel
+      channel.setMethodCallHandler { [weak self] call, result in
+        guard call.method == "workspaceAvailable", let available = call.arguments as? Bool else {
+          result(FlutterMethodNotImplemented)
+          return
+        }
+        self?.workspaceAvailable = available
+        result(nil)
+      }
+      channel.invokeMethod("menuReady", arguments: nil)
+    }
     let visibleFrame = (window.screen ?? NSScreen.main)?.visibleFrame
     if let visibleFrame {
       let width = min(defaultWindowSize.width, visibleFrame.width)
