@@ -280,7 +280,14 @@ class ServerApi {
     Map<String, dynamic>? body,
     Map<String, String>? query,
   }) =>
-      _request(method, path, body: body, query: query);
+      _request(method, path,
+          body: body,
+          query: query,
+          responseTimeout: method == 'POST' &&
+                  path.startsWith('/semantic/versions/') &&
+                  path.endsWith('/configuration/suggestions')
+              ? const Duration(seconds: 100)
+              : const Duration(seconds: 30));
 
   Future<Map<String, dynamic>> uploadWorkspaceAttachment(
       String name, List<int> bytes) async {
@@ -310,6 +317,44 @@ class ServerApi {
     final request = await _workspaceHttp(
         'GET', '/desktop/data/exports/${_id(id)}/download');
     return _workspaceBytes(request, 32 * 1024 * 1024, binary: true);
+  }
+
+  Stream<Map<String, dynamic>> workspacePostEvents(
+      String path, Map<String, dynamic> body) async* {
+    final request = await _workspaceHttp('POST', path);
+    request.headers.set(HttpHeaders.acceptHeader, 'text/event-stream');
+    request.headers.contentType = ContentType.json;
+    request.write(jsonEncode(body));
+    final response = await request.close().timeout(const Duration(seconds: 90));
+    if (response.statusCode != 200 ||
+        response.headers.contentType?.mimeType != 'text/event-stream') {
+      if (response.statusCode == 401) _session = null;
+      await response.drain<void>();
+      throw ServerApiException('无法接收查询进度（HTTP ${response.statusCode}）。',
+          code: response.statusCode);
+    }
+    String? type;
+    final data = <String>[];
+    final lines = utf8.decoder
+        .bind(response)
+        .transform(const LineSplitter())
+        .timeout(const Duration(seconds: 90));
+    await for (final line in lines) {
+      if (line.startsWith('event:')) {
+        type = line.substring(6).trim();
+      } else if (line.startsWith('data:')) {
+        data.add(line.substring(5).trimLeft());
+      } else if (line.isEmpty) {
+        if (data.isNotEmpty) {
+          final decoded = jsonDecode(data.join('\n'));
+          if (decoded is Map<String, dynamic>) {
+            yield {if (type != null) 'type': type, ...decoded};
+          }
+        }
+        type = null;
+        data.clear();
+      }
+    }
   }
 
   Stream<String> workspaceEvents(String agentId, String executionId) async* {
@@ -403,6 +448,7 @@ class ServerApi {
     Map<String, dynamic>? body,
     Map<String, String>? query,
     bool authenticated = true,
+    Duration responseTimeout = const Duration(seconds: 30),
   }) async {
     if (_closed) throw const ServerApiException('连接已关闭。');
     final auth = _session;
@@ -426,8 +472,7 @@ class ServerApi {
         request.headers.contentType = ContentType.json;
         request.write(jsonEncode(body));
       }
-      final response =
-          await request.close().timeout(const Duration(seconds: 30));
+      final response = await request.close().timeout(responseTimeout);
       final bytes = <int>[];
       await for (final chunk in response.timeout(const Duration(seconds: 30))) {
         bytes.addAll(chunk);

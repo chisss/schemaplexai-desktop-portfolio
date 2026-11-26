@@ -52,16 +52,19 @@ class EmployeePage extends StatelessWidget {
       {super.key,
       required this.title,
       required this.children,
+      this.controller,
       this.actions = const []});
   final String title;
   final List<Widget> actions;
   final List<Widget> children;
+  final ScrollController? controller;
 
   @override
   Widget build(BuildContext context) => LayoutBuilder(
         builder: (context, constraints) {
           final gutter = constraints.maxWidth < 640 ? 16.0 : 28.0;
           return ListView(
+            controller: controller,
             padding: EdgeInsets.fromLTRB(gutter, 24, gutter, 32),
             children: [
               Wrap(
@@ -138,7 +141,9 @@ class _EmployeeListState extends State<EmployeeList> {
 
   void _reload() {
     if (mounted) {
-      setState(() => _result = widget.load(_page, _search.text.trim()));
+      setState(() {
+        _result = widget.load(_page, _search.text.trim());
+      });
     }
   }
 

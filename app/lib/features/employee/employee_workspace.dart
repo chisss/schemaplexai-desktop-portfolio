@@ -13,6 +13,7 @@ import 'employee_api.dart';
 import 'employee_chat.dart';
 import 'employee_components.dart';
 import 'employee_git_review.dart';
+import 'employee_ontology.dart';
 import 'employee_project_path.dart';
 import 'employee_settings.dart';
 import 'employee_workbench.dart';
@@ -69,6 +70,7 @@ class _EmployeeWorkspaceState extends State<EmployeeWorkspace> {
   Object? _sidebarError;
   Json? _project;
   Json? _dataConversation;
+  Key _dataPageKey = UniqueKey();
   bool _showProjects = true, _showRecent = true, _collapsed = false;
   double _sidebarWidth = 258;
   int _notificationCount = 0, _refreshNumber = 0;
@@ -124,6 +126,14 @@ class _EmployeeWorkspaceState extends State<EmployeeWorkspace> {
       setState(() {
         _projects = items(results[0]);
         _recent = items(results[1]);
+        if (_section == _Section.data && _dataConversation == null) {
+          final latest =
+              _recent.where((item) => item['type'] == 'data').firstOrNull;
+          if (latest != null) {
+            _dataConversation = latest;
+            _dataPageKey = UniqueKey();
+          }
+        }
         final count = results[2];
         _notificationCount = count is num ? count.toInt() : 0;
         _sidebarError = null;
@@ -141,7 +151,10 @@ class _EmployeeWorkspaceState extends State<EmployeeWorkspace> {
       _section = section;
       _showArchives = archived;
       _project = null;
-      _dataConversation = null;
+      if (section == _Section.data && _dataConversation == null) {
+        _dataConversation =
+            _recent.where((item) => item['type'] == 'data').firstOrNull;
+      }
       if (section == _Section.chat) _draft = ChatDraft();
     });
   }
@@ -197,6 +210,9 @@ class _EmployeeWorkspaceState extends State<EmployeeWorkspace> {
       _shell.currentState?.closeDrawer();
       setState(() {
         _section = _Section.data;
+        if (_dataConversation?['id'] != conversation['id']) {
+          _dataPageKey = UniqueKey();
+        }
         _dataConversation = conversation;
       });
       return;
@@ -702,10 +718,26 @@ class _EmployeeWorkspaceState extends State<EmployeeWorkspace> {
         _Section.workflows =>
           EmployeeWorkflowPage(api: _api, bootstrap: bootstrap),
         _Section.data => EmployeeDataPage(
-            key: ValueKey(_dataConversation?['id']),
+            key: _dataPageKey,
             api: _api,
             conversation: _dataConversation,
-            onActivity: _refresh),
+            onConversationCreated: (conversation) {
+              _dataConversation = conversation;
+            },
+            onActivity: _refresh,
+            onOpenOntology: bootstrap['canViewOntology'] == false
+                ? null
+                : () => Navigator.of(context).push<void>(MaterialPageRoute(
+                      builder: (_) => EmployeeOntologyPage(
+                        api: _api,
+                        canManage: bootstrap['canManageOntology'] != false,
+                        canPublish: bootstrap['canPublishOntology'] as bool?,
+                        canViewSources:
+                            bootstrap['canViewOntologySources'] != false,
+                        canScanSources:
+                            bootstrap['canScanOntologySources'] != false,
+                      ),
+                    ))),
         _Section.inbox => EmployeeInboxPage(api: _api, onActivity: _refresh),
         _Section.projects => _projectsPage(),
         _Section.recent => _recentPage(),

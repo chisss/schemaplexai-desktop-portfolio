@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import 'employee_api.dart';
 import 'employee_components.dart';
+import 'employee_ontology_binding.dart';
 
 class EmployeeWorkbenchPage extends StatefulWidget {
   const EmployeeWorkbenchPage(
@@ -230,18 +231,26 @@ class _EmployeeCatalogPageState extends State<EmployeeCatalogPage> {
           '/desktop/catalog/${skill ? 'skills' : 'experts'}/${keyOf(response)}'));
       if (!mounted) return;
       reload();
-      _detail(item, skill);
+      _detail(item, skill, offerOntology: !skill);
     } catch (error) {
       if (mounted) reportError(context, error);
     }
   }
 
-  Future<void> _detail(Json summary, bool skill) async {
+  Future<void> _detail(Json summary, bool skill,
+      {bool offerOntology = false}) async {
     try {
       final item = object(await widget.api.get(
           '/desktop/catalog/${skill ? 'skills' : 'experts'}/${keyOf(summary)}'));
       if (!mounted) return;
-      final use = await showDialog<bool>(
+      final systemAgent = item['isSystemAgent'] as bool? ??
+          (item['tags'] is List && (item['tags'] as List).contains('system'));
+      final canBind = !skill &&
+          item['type'] == 'solo' &&
+          widget.bootstrap['canCreateExpert'] == true &&
+          widget.bootstrap['canViewOntology'] == true &&
+          !systemAgent;
+      final action = await showDialog<String>(
           context: context,
           builder: (context) => AlertDialog(
                 title: Text('${item['name']}'),
@@ -256,21 +265,38 @@ class _EmployeeCatalogPageState extends State<EmployeeCatalogPage> {
                         Text(item['status'] == 'active' ? '已启用' : '未启用'),
                         if (item['tags'] case final List tags)
                           Text(tags.join(' · ')),
+                        if (offerOntology && canBind) ...[
+                          const SizedBox(height: 12),
+                          const Text('您可以为后续任务选择专家可使用的业务本体。'),
+                        ],
                       ]),
                 ),
                 actions: [
                   TextButton(
                       onPressed: () => Navigator.pop(context),
                       child: const Text('关闭')),
+                  if (canBind)
+                    OutlinedButton(
+                      onPressed: () => Navigator.pop(context, 'ontology'),
+                      child: const Text('管理业务本体'),
+                    ),
                   FilledButton(
                       onPressed: item['canUse'] == true
-                          ? () => Navigator.pop(context, true)
+                          ? () => Navigator.pop(context, 'use')
                           : null,
                       child: Text(skill ? '添加到对话' : '开始对话')),
                 ],
               ));
-      if (use == true && mounted) {
+      if (action == 'use' && mounted) {
         (skill ? widget.onSkill : widget.onExpert)(item);
+      }
+      if (action == 'ontology' && mounted) {
+        await Navigator.of(context).push<void>(MaterialPageRoute(
+          builder: (_) => EmployeeOntologyBindingPage(
+            api: widget.api,
+            expert: item,
+          ),
+        ));
       }
     } catch (error) {
       if (mounted) reportError(context, error);

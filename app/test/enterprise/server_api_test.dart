@@ -476,6 +476,46 @@ void main() {
     );
   });
 
+  test('查询计划 POST 在连接关闭前收到进度', () async {
+    await server.signIn();
+    final finish = Completer<void>();
+    final events = StreamIterator(server.api.workspacePostEvents(
+      '/desktop/data/conversations/data-1/queries/stream',
+      {'question': '按月统计金额', 'clientRequestId': 'request-1'},
+    ));
+    addTearDown(() {
+      if (!finish.isCompleted) finish.complete();
+      return events.cancel();
+    });
+    server.responder = (request, captured) async {
+      final response = request.response;
+      response.headers.contentType =
+          ContentType('text', 'event-stream', charset: 'utf-8');
+      response.bufferOutput = false;
+      response.write('data: {"type":"progress","message":"正在规划"}\n\n');
+      await response.flush();
+      await finish.future;
+      response.write('event: complete\ndata: {"turn":{"id":"turn-1"}}\n\n');
+      await response.close();
+    };
+
+    expect(await events.moveNext(), isTrue);
+    expect(events.current, {'type': 'progress', 'message': '正在规划'});
+    expect(server.requests.last.method, 'POST');
+    expect(server.requests.last.authorization, 'Bearer test-access-token');
+    expect(server.requests.last.body, {
+      'question': '按月统计金额',
+      'clientRequestId': 'request-1',
+    });
+    finish.complete();
+    expect(await events.moveNext(), isTrue);
+    expect(events.current, {
+      'type': 'complete',
+      'turn': {'id': 'turn-1'}
+    });
+    expect(await events.moveNext(), isFalse);
+  });
+
   group('执行事件 SSE', () {
     late StreamIterator<Map<String, dynamic>> events;
 
