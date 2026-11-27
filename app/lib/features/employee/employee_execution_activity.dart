@@ -13,6 +13,9 @@ class EmployeeExecutionActivity extends StatefulWidget {
     required this.active,
     required this.state,
     required this.onStateChanged,
+    this.heading,
+    this.initiallyExpanded = false,
+    this.onEditedFiles,
   });
 
   final EmployeeApi api;
@@ -21,6 +24,9 @@ class EmployeeExecutionActivity extends StatefulWidget {
   final bool active;
   final String state;
   final VoidCallback onStateChanged;
+  final String? heading;
+  final bool initiallyExpanded;
+  final ValueChanged<List<String>>? onEditedFiles;
 
   @override
   State<EmployeeExecutionActivity> createState() =>
@@ -40,8 +46,11 @@ class _EmployeeExecutionActivityState extends State<EmployeeExecutionActivity> {
   @override
   void initState() {
     super.initState();
+    _expanded = widget.initiallyExpanded;
     if (widget.active) {
       _connect();
+    }
+    if (widget.active || _expanded || widget.onEditedFiles != null) {
       unawaited(_readSnapshot());
     }
   }
@@ -131,6 +140,39 @@ class _EmployeeExecutionActivityState extends State<EmployeeExecutionActivity> {
         }
         _snapshotFailed = false;
       });
+      if (items(result).isEmpty && !widget.active) {
+        for (var page = 1; mounted; page++) {
+          final logs = object(await widget.api.get(
+              '/agents/$agent/executions/$execution/logs',
+              {'page': '$page', 'size': '100'}));
+          if (!mounted) return;
+          setState(() {
+            for (final log in items(logs)) {
+              final time = DateTime.tryParse('${log['createdAt']}');
+              if (time == null) continue;
+              _merge(_ActivityStep(
+                  '${log['logId']}',
+                  'LOG',
+                  'COMPLETED',
+                  '${log['toolName'] ?? log['logType']}',
+                  null,
+                  null,
+                  (log['roundNum'] as num?)?.toInt() ?? 0,
+                  time,
+                  time,
+                  (log['summary'] ?? log['contentPreview'])?.toString(), {}));
+            }
+          });
+          if ((logs['total'] as num? ?? 0) <= page * 100 || items(logs).isEmpty)
+            break;
+        }
+      }
+      widget.onEditedFiles?.call(_steps.values
+          .where((step) => step.kind == 'EDIT' && step.status == 'COMPLETED')
+          .map((step) => step.fields['path'])
+          .whereType<String>()
+          .toSet()
+          .toList());
     } catch (_) {
       if (mounted) setState(() => _snapshotFailed = true);
     } finally {
@@ -166,17 +208,20 @@ class _EmployeeExecutionActivityState extends State<EmployeeExecutionActivity> {
         steps.lastOrNull;
     final visible = _expanded
         ? steps
-        : steps.where(
-            (step) => step == latest || _expandedSteps.contains(step.id));
-    final heading = switch (widget.state) {
-      'waiting_approval' ||
-      'pending_approval' ||
-      'waiting_for_approval' =>
-        '等待企业策略审批',
-      'paused' || 'interrupted' || 'waiting' => '等待继续',
-      _ when widget.active => '正在处理',
-      _ => '执行过程',
-    };
+        : !widget.active
+            ? const <_ActivityStep>[]
+            : steps.where(
+                (step) => step == latest || _expandedSteps.contains(step.id));
+    final heading = widget.heading ??
+        switch (widget.state.toLowerCase()) {
+          'waiting_approval' ||
+          'pending_approval' ||
+          'waiting_for_approval' =>
+            '等待企业策略审批',
+          'paused' || 'interrupted' || 'waiting' => '等待继续',
+          _ when widget.active => '正在处理',
+          _ => '执行过程',
+        };
     return Padding(
       padding: const EdgeInsets.only(top: 12),
       child: Column(

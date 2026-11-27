@@ -667,8 +667,9 @@ class EnterpriseController extends ChangeNotifier {
           _terminateLocalCalls();
         }
         final approval = snapshot['pendingApproval'];
-        task.pendingApproval =
-            approval is Map ? Map<String, dynamic>.from(approval) : null;
+        task.pendingApproval = task.running && approval is Map
+            ? Map<String, dynamic>.from(approval)
+            : null;
         final output = snapshot['outputResult'] ?? snapshot['errorMessage'];
         if (output != null) {
           task.output = output is String

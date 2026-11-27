@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:schemaplexai_desktop/app/schema_plex_desktop_app.dart';
 import 'package:schemaplexai_desktop/features/enterprise/enterprise_controller.dart';
 import 'package:schemaplexai_desktop/features/enterprise/server_api.dart';
@@ -136,6 +137,7 @@ class EmployeeWorkspaceApi extends ServerApi {
             'state': completedTurnState ??
                 (decisions.isEmpty ? 'paused' : 'running'),
             if (completedTurnState != null) 'output': '采购清单已生成',
+            if (completedTurnState != null) 'elapsedMs': 65000,
           }
         ],
         'total': 1,
@@ -198,6 +200,7 @@ class EmployeeWorkspaceApi extends ServerApi {
 }
 
 void main() {
+  setUp(() => SharedPreferences.setMockInitialValues({}));
   testWidgets('聊天实时展示步骤，展开详情并在重连时补齐记录', (tester) async {
     await tester.binding.setSurfaceSize(const Size(1440, 900));
     addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -368,6 +371,8 @@ void main() {
       debugPrint = previousPrint;
 
       expect(find.text('采购清单已生成', findRichText: true), findsOneWidget);
+      expect(find.text('用时 1分5秒'), findsOneWidget);
+      expect(find.text('企业审批 · sys_ls'), findsNothing);
       expect(find.text('降级完成'),
           state == 'completed_with_fallback' ? findsOneWidget : findsNothing);
       expect(find.text('正在处理'), findsNothing);
@@ -413,9 +418,9 @@ void main() {
     await tester.pumpAndSettle();
     await controller.refresh();
     await tester.pumpAndSettle();
-    expect(find.text('等待企业策略审批'), findsOneWidget);
+    expect(find.text('企业审批 · sys_ls'), findsOneWidget);
 
-    await tester.tap(find.text('执行详情'));
+    await tester.tap(find.text('查看参数'));
     await tester.pumpAndSettle();
     expect(find.text('企业策略审批'), findsOneWidget);
     expect(find.text('工具：sys_ls · 风险：low'), findsOneWidget);
@@ -425,7 +430,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(
         api.decisions, [('assistant-1', 'parent-1', 'child-approval', true)]);
-    expect(find.text('等待企业策略审批'), findsNothing);
+    expect(find.text('企业审批 · sys_ls'), findsNothing);
     await tester.pumpWidget(const SizedBox.shrink());
     controller.dispose();
     await tester.pump();

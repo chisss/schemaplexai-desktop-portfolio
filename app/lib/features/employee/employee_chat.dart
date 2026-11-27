@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_markdown/flutter_markdown.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../app/desktop_preferences.dart';
 import '../enterprise/artifact_view.dart';
@@ -48,6 +49,8 @@ class EmployeeChat extends StatefulWidget {
       required this.onProjectChanged,
       required this.onActivity,
       required this.onTools,
+      this.onConfirmTool,
+      this.onContinueInNew,
       required this.onAuthorize});
   final EmployeeApi api;
   final EnterpriseController controller;
@@ -57,6 +60,8 @@ class EmployeeChat extends StatefulWidget {
   final VoidCallback onProjectChanged;
   final VoidCallback onActivity;
   final VoidCallback onTools;
+  final ValueChanged<LocalToolCall>? onConfirmTool;
+  final ValueChanged<String>? onContinueInNew;
   final VoidCallback onAuthorize;
 
   @override
@@ -77,6 +82,7 @@ class ChatDraft {
   Json? workbench;
   Json? expert;
   Json? skill;
+  String? reasoningStrength;
   final attachments = <Json>[];
   String text = '';
   bool local = false;
@@ -98,6 +104,11 @@ class _EmployeeChatState extends State<EmployeeChat> {
   bool _sending = false, _uploading = false, _syncing = false;
   bool _older = false;
   bool _submittingApproval = false;
+  Json? _approval;
+  String? _approvalExecutionId;
+  final _hiddenReplies = <String>{};
+  final _favorites = <String>{};
+  final _editedFiles = <String, List<String>>{};
   int _page = 1;
   Object? _error;
   String? _projectDirectory;
@@ -237,7 +248,7 @@ class _EmployeeChatState extends State<EmployeeChat> {
         'waiting_approval',
         'pending_approval',
         'waiting_for_approval',
-      }.contains(item['state']);
+      }.contains(item['state']?.toString().toLowerCase());
 
   Future<void> _load({bool older = false}) async {
     final conversation = draft.conversation;
@@ -251,17 +262,154 @@ class _EmployeeChatState extends State<EmployeeChat> {
       ));
       if (!mounted) return;
       final records = items(response);
+      final preferences = await SharedPreferences.getInstance();
+      if (!mounted) return;
       setState(() {
-        _turns = older ? [..._turns, ...records] : records;
-        _older = (response['total'] as num? ?? 0) > pg * 20;
-        _page = pg;
+        final byId = {for (final row in _turns) row['id']: row};
+        for (final row in records) {
+          byId[row['id']] = row;
+        }
+        _turns = byId.values.toList()
+          ..sort((a, b) => (b['sequence'] as num? ?? 0)
+              .compareTo(a['sequence'] as num? ?? 0));
+        for (final entry in records) {
+          final id = entry['id'];
+          if (preferences.getBool('reply.hidden.$id') == true) {
+            _hiddenReplies.add('$id');
+          }
+          if (preferences.getBool('reply.favorite.$id') == true) {
+            _favorites.add('$id');
+          }
+        }
+        _older = (response['total'] as num? ?? 0) > (older ? pg : _page) * 20;
+        if (older) _page = pg;
         _error = null;
       });
+      if (!older) await _readApproval(records, conversation);
     } catch (error) {
       if (mounted) setState(() => _error = error);
     } finally {
       _syncing = false;
     }
+  }
+
+  Future<void> _readApproval(List<Json> entries, Json conversation) async {
+    final turn = entries.where(_running).firstOrNull;
+    final id = turn?['executionId']?.toString();
+    final agent = conversation['agentId']?.toString();
+    Json? pending;
+    if (agent != null &&
+        id != null &&
+        const {
+          'paused',
+          'waiting_approval',
+          'pending_approval',
+          'waiting_for_approval',
+        }.contains(turn?['state']?.toString().toLowerCase())) {
+      final detail =
+          object(await widget.api.get('/agents/$agent/executions/$id'));
+      final value = object(detail['pendingApproval']);
+      if (value['approvalId'] is String) pending = value;
+    }
+    if (mounted) {
+      setState(() {
+        _approval = pending;
+        _approvalExecutionId = pending == null ? null : id;
+      });
+    }
+  }
+
+  Future<void> _decideApproval(bool approved) async {
+    final approval = _approval;
+    final execution = _approvalExecutionId;
+    final agent = draft.conversation?['agentId']?.toString();
+    if (approval == null ||
+        execution == null ||
+        agent == null ||
+        _submittingApproval) {
+      return;
+    }
+    setState(() => _submittingApproval = true);
+    try {
+      await widget.api.session.submitExecutionInput(agent, execution,
+          approvalId: approval['approvalId'] as String, approved: approved);
+      if (!mounted) return;
+      setState(() => _approval = null);
+      await _load();
+      unawaited(widget.controller.refresh());
+    } catch (error) {
+      if (mounted) reportError(context, error);
+    } finally {
+      if (mounted) setState(() => _submittingApproval = false);
+    }
+  }
+
+  Widget _approvalBanner() {
+    final open = _turns
+        .where(_running)
+        .map((item) => item['executionId'])
+        .whereType<String>()
+        .toSet();
+    final local = widget.controller.pendingTools
+        .where((call) =>
+            open.contains(call.executionId) ||
+            open.contains(call.parentExecutionId))
+        .firstOrNull;
+    final server =
+        _approvalExecutionId != null && open.contains(_approvalExecutionId)
+            ? _approval
+            : null;
+    if (local == null && server == null) return const SizedBox.shrink();
+    final allowed = (server?['allowedDecisions'] as List?) ?? const [];
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 8, 20, 4),
+      child: Material(
+        color: Theme.of(context).colorScheme.tertiaryContainer,
+        borderRadius: BorderRadius.circular(8),
+        child: Padding(
+          padding: const EdgeInsets.all(12),
+          child: Wrap(
+              spacing: 10,
+              runSpacing: 6,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                const Icon(Icons.shield_outlined),
+                if (server != null) ...[
+                  Text("企业审批 · ${server['toolCode']}"),
+                  TextButton(
+                      onPressed: () =>
+                          _execution(context, _approvalExecutionId!),
+                      child: const Text('查看参数')),
+                  if (allowed.contains('deny'))
+                    OutlinedButton(
+                        onPressed: _submittingApproval
+                            ? null
+                            : () => _decideApproval(false),
+                        child: const Text('拒绝')),
+                  if (allowed.contains('approve'))
+                    FilledButton(
+                        onPressed: _submittingApproval
+                            ? null
+                            : () => _decideApproval(true),
+                        child: const Text('批准')),
+                ],
+                if (local != null) ...[
+                  Text('本机待确认 · ${local.toolCode}'),
+                  FilledButton(
+                      onPressed: () {
+                        final confirm = widget.onConfirmTool;
+                        if (confirm == null) {
+                          widget.onTools();
+                        } else {
+                          confirm(local);
+                        }
+                      },
+                      child: const Text('审核操作')),
+                ],
+              ]),
+        ),
+      ),
+    );
   }
 
   Future<void> _send() async {
@@ -317,6 +465,8 @@ class _EmployeeChatState extends State<EmployeeChat> {
             .map((attachment) => attachment['id'])
             .toList(),
         if (activeDraft.skill != null) 'skillCode': activeDraft.skill!['code'],
+        if (activeDraft.reasoningStrength != null)
+          'reasoningStrength': activeDraft.reasoningStrength,
         'contextVersion': conversation['revision'],
         if (localGrant != null)
           'deviceWorkspaceRef': {
@@ -382,8 +532,12 @@ class _EmployeeChatState extends State<EmployeeChat> {
     setState(() => draft.text = text);
   }
 
-  Future<void> _upload() async {
-    final selected = await openFile();
+  Future<void> _upload({bool image = false}) async {
+    final selected = await openFile(acceptedTypeGroups: [
+      if (image)
+        const XTypeGroup(
+            label: '图片', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif']),
+    ]);
     if (selected == null || !mounted) return;
     setState(() => _uploading = true);
     try {
@@ -454,6 +608,7 @@ class _EmployeeChatState extends State<EmployeeChat> {
                     ]),
                   ),
                 ),
+              _approvalBanner(),
               Expanded(
                 child: _turns.isEmpty
                     ? Center(
@@ -584,6 +739,10 @@ class _EmployeeChatState extends State<EmployeeChat> {
     }
     if (_composing) return KeyEventResult.skipRemainingHandlers;
     if (event is! KeyDownEvent) return KeyEventResult.ignored;
+    if (RegExp(r'^/[\w-]*$').hasMatch(_input.text.trim())) {
+      _chooseSkill();
+      return KeyEventResult.handled;
+    }
     final keyboard = HardwareKeyboard.instance;
     if (keyboard.isAltPressed) return KeyEventResult.ignored;
     if (keyboard.isShiftPressed ||
@@ -655,10 +814,21 @@ class _EmployeeChatState extends State<EmployeeChat> {
                   child: SingleChildScrollView(
                 scrollDirection: Axis.horizontal,
                 child: Row(children: [
-                  IconButton(
+                  PopupMenuButton<VoidCallback>(
                     tooltip: '添加资料',
-                    onPressed: _uploading || _sending ? null : _upload,
+                    enabled: !_uploading && !_sending,
                     icon: const Icon(Icons.add, size: 20),
+                    onSelected: (action) => action(),
+                    itemBuilder: (_) => [
+                      PopupMenuItem(value: _upload, child: const Text('文件')),
+                      PopupMenuItem(
+                          value: () => _upload(image: true),
+                          child: const Text('图片')),
+                      PopupMenuItem(
+                          value: _chooseProject,
+                          enabled: _canChooseProject,
+                          child: const Text('项目')),
+                    ],
                   ),
                   if (compact)
                     PopupMenuButton<VoidCallback>(
@@ -698,8 +868,9 @@ class _EmployeeChatState extends State<EmployeeChat> {
                     TextButton.icon(
                       onPressed: _sending ? null : _chooseSkill,
                       icon: const Icon(Icons.layers_outlined, size: 18),
-                      label:
-                          _toolLabel(draft.skill?['name']?.toString() ?? '技能'),
+                      label: _toolLabel(draft.skill == null
+                          ? '/ 技能'
+                          : '/${draft.skill!['code']}'),
                     ),
                     if (draft.skill != null)
                       IconButton(
@@ -726,37 +897,64 @@ class _EmployeeChatState extends State<EmployeeChat> {
                             ? null
                             : _toggleLocal,
                   ),
-                  if (draft.local && _localReady)
-                    PopupMenuButton<LocalApprovalMode>(
-                      tooltip: '本机权限模式',
-                      enabled: !_sending && !_turns.any(_running),
-                      onSelected: _chooseLocalApproval,
-                      itemBuilder: (_) => [
-                        for (final mode in LocalApprovalMode.values)
-                          CheckedPopupMenuItem(
-                            value: mode,
-                            checked: mode == _localApprovalMode,
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(mode.label),
-                                Text(mode.description,
-                                    style: theme.textTheme.bodySmall),
-                              ],
-                            ),
+                  PopupMenuButton<LocalApprovalMode>(
+                    tooltip: '权限',
+                    enabled: !_sending && !_turns.any(_running),
+                    onSelected: (mode) async {
+                      if (!draft.local || !_localReady) {
+                        await _toggleLocal(true);
+                      }
+                      if (mounted) await _chooseLocalApproval(mode);
+                    },
+                    itemBuilder: (_) => [
+                      for (final mode in LocalApprovalMode.values)
+                        CheckedPopupMenuItem(
+                          value: mode,
+                          checked: mode == _localApprovalMode,
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(mode.label),
+                              Text(mode.description,
+                                  style: theme.textTheme.bodySmall),
+                            ],
                           ),
-                      ],
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 8, vertical: 8),
-                        child: Row(children: [
-                          const Icon(Icons.shield_outlined, size: 16),
-                          const SizedBox(width: 4),
-                          Text(_localApprovalMode.label),
-                          const Icon(Icons.arrow_drop_down, size: 16),
-                        ]),
-                      ),
+                        ),
+                    ],
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 8, vertical: 8),
+                      child: Row(children: [
+                        const Icon(Icons.shield_outlined, size: 16),
+                        const SizedBox(width: 4),
+                        Text(draft.local ? _localApprovalMode.label : '权限'),
+                        const Icon(Icons.arrow_drop_down, size: 16),
+                      ]),
                     ),
+                  ),
+                  PopupMenuButton<String>(
+                    tooltip: '推理强度',
+                    icon: const Icon(Icons.psychology_outlined, size: 19),
+                    onSelected: (value) => setState(() => draft
+                        .reasoningStrength = value == 'default' ? null : value),
+                    itemBuilder: (_) => [
+                      for (final option in const {
+                        'default': '模型默认',
+                        'low': '低',
+                        'medium': '中',
+                        'high': '高'
+                      }.entries)
+                        CheckedPopupMenuItem(
+                            value: option.key,
+                            checked: option.key ==
+                                (draft.reasoningStrength ?? 'default'),
+                            child: Text(option.value)),
+                    ],
+                  ),
+                  IconButton(
+                      tooltip: '生图',
+                      onPressed: _sending ? null : _generateImage,
+                      icon: const Icon(Icons.image_outlined, size: 19)),
                 ]),
               )),
               const SizedBox(width: 8),
@@ -798,20 +996,159 @@ class _EmployeeChatState extends State<EmployeeChat> {
   }
 
   void _chooseSkill() {
-    _choose('/desktop/catalog/skills', '选择技能', (item) {
-      if (item['canUse'] == true) draft.skill = item;
-    });
+    unawaited(_chooseCatalog(expert: false));
   }
 
   void _removeSkill() => setState(() => draft.skill = null);
 
   void _chooseExpert() {
-    _choose('/desktop/catalog/experts', '选择专家', (item) {
-      if (item['canUse'] == true) {
-        draft.expert = item;
-        draft.type = 'expert';
+    unawaited(_chooseCatalog(expert: true));
+  }
+
+  Future<void> _chooseCatalog({required bool expert}) async {
+    try {
+      final choices = items(await widget.api.get(
+          '/desktop/catalog/${expert ? 'experts' : 'skills'}',
+          {'size': '100'}));
+      if (!mounted) return;
+      final selected = await showDialog<Json>(
+          context: context,
+          builder: (context) => AlertDialog(
+                title: Text(expert ? '专家' : '/ 技能'),
+                content: SizedBox(
+                  width: 640,
+                  height: 360,
+                  child: choices.isEmpty
+                      ? const Center(child: Text('没有可选项目'))
+                      : GridView.builder(
+                          gridDelegate:
+                              SliverGridDelegateWithFixedCrossAxisCount(
+                                  crossAxisCount: expert &&
+                                          MediaQuery.sizeOf(context).width > 650
+                                      ? 2
+                                      : 1,
+                                  mainAxisExtent: expert ? 114 : 76,
+                                  crossAxisSpacing: 8,
+                                  mainAxisSpacing: 8),
+                          itemCount: choices.length,
+                          itemBuilder: (context, index) {
+                            final item = choices[index];
+                            return OutlinedButton(
+                              style: OutlinedButton.styleFrom(
+                                  alignment: Alignment.centerLeft),
+                              onPressed: item['canUse'] == true
+                                  ? () => Navigator.pop(context, item)
+                                  : null,
+                              child: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                        expert
+                                            ? '${item['name']}'
+                                            : '/${item['code']}',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis),
+                                    if (item['description']
+                                            ?.toString()
+                                            .isNotEmpty ==
+                                        true)
+                                      Text('${item['description']}',
+                                          maxLines: expert ? 3 : 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: Theme.of(context)
+                                              .textTheme
+                                              .bodySmall),
+                                  ]),
+                            );
+                          },
+                        ),
+                ),
+                actions: [
+                  TextButton(
+                      onPressed: () => Navigator.pop(context),
+                      child: const Text('关闭'))
+                ],
+              ));
+      if (!mounted || selected == null) return;
+      setState(() {
+        if (expert) {
+          draft.expert = selected;
+          draft.type = 'expert';
+        } else {
+          draft.skill = selected;
+        }
+      });
+      if (!expert && RegExp(r'^/[\w-]*$').hasMatch(_input.text.trim())) {
+        _usePrompt('');
       }
-    });
+    } catch (error) {
+      if (mounted) reportError(context, error);
+    }
+  }
+
+  Future<void> _generateImage() async {
+    final prompt = TextEditingController(text: _input.text.trim());
+    try {
+      final request = await showDialog<String>(
+          context: context,
+          builder: (context) => AlertDialog(
+                title: const Text('生成图片'),
+                content: SizedBox(
+                    width: 520,
+                    child: TextField(
+                        controller: prompt,
+                        minLines: 3,
+                        maxLines: 6,
+                        decoration: const InputDecoration(labelText: '图片描述'))),
+                actions: [
+                  TextButton(
+                      onPressed: () => Navigator.pop(context),
+                      child: const Text('取消')),
+                  FilledButton(
+                      onPressed: () {
+                        if (prompt.text.trim().isNotEmpty) {
+                          Navigator.pop(context, prompt.text.trim());
+                        }
+                      },
+                      child: const Text('生成')),
+                ],
+              ));
+      if (request == null || !mounted) return;
+      setState(() => _sending = true);
+      final result = await widget.api
+          .post('/chat/images/generations', {'prompt': request});
+      if (!mounted) return;
+      final urls = (result['imageUrls'] as List? ?? []).whereType<String>();
+      await showDialog<void>(
+          context: context,
+          builder: (context) => AlertDialog(
+                title: const Text('生成图片'),
+                content: SizedBox(
+                    width: 600,
+                    child: SingleChildScrollView(
+                        child: Column(children: [
+                      for (final url in urls)
+                        if (Uri.tryParse(url)?.data case final data?)
+                          Image.memory(data.contentAsBytes())
+                        else
+                          Image.network(url,
+                              errorBuilder: (_, error, stack) =>
+                                  SelectableText(url)),
+                      if (urls.isEmpty) const Text('模型没有返回图片'),
+                    ]))),
+                actions: [
+                  TextButton(
+                      onPressed: () => Navigator.pop(context),
+                      child: const Text('关闭'))
+                ],
+              ));
+    } catch (error) {
+      if (mounted) reportError(context, error);
+    } finally {
+      if (mounted) setState(() => _sending = false);
+      WidgetsBinding.instance.addPostFrameCallback((_) => prompt.dispose());
+    }
   }
 
   Widget _message(BuildContext context, Json turn) {
@@ -819,8 +1156,11 @@ class _EmployeeChatState extends State<EmployeeChat> {
     final output = turn['output']?.toString();
     final execution = turn['executionId']?.toString();
     final agentId = draft.conversation?['agentId']?.toString();
-    final awaitingApproval = widget.controller.tasks.any((task) =>
-        task.receipt.executionId == execution && task.pendingApproval != null);
+    final id = turn['id']?.toString() ?? execution ?? '';
+    final elapsed = (turn['elapsedMs'] as num?)?.toInt();
+    final seconds = elapsed == null ? null : elapsed ~/ 1000;
+    final completed = const {'completed', 'completed_with_fallback'}
+        .contains(turn['state']?.toString().toLowerCase());
     final message = Align(
         key: ValueKey(turn['id'] ?? execution),
         child: ConstrainedBox(
@@ -848,22 +1188,72 @@ class _EmployeeChatState extends State<EmployeeChat> {
                         agentId: agentId,
                         api: widget.api,
                         active: _running(turn),
-                        state: awaitingApproval
-                            ? 'waiting_approval'
-                            : '${turn['state']}',
+                        state: '${turn['state']}',
+                        heading: completed && seconds != null
+                            ? '用时 ${seconds ~/ 60}分${seconds % 60}秒'
+                            : null,
+                        onEditedFiles: completed
+                            ? (files) {
+                                if (mounted &&
+                                    !listEquals(
+                                        _editedFiles[id] ?? const [], files)) {
+                                  setState(() => _editedFiles[id] = files);
+                                }
+                              }
+                            : null,
                         onStateChanged: _load,
                       ),
                     if (turn['state'] == 'completed_with_fallback')
                       const EmployeeMessage('降级完成'),
-                    if (output != null && output.isNotEmpty) ...[
+                    if (output != null &&
+                        output.isNotEmpty &&
+                        !_hiddenReplies.contains(id)) ...[
                       const SizedBox(height: 12),
                       MarkdownBody(data: output, selectable: true),
                       ArtifactSection(
                           controller: widget.controller, output: output),
+                      if (_editedFiles[id]?.isNotEmpty == true)
+                        ExpansionTile(
+                          leading: const Icon(Icons.difference_outlined),
+                          title: Text('文件变更 · ${_editedFiles[id]!.length}'),
+                          children: [
+                            for (final path in _editedFiles[id]!)
+                              ListTile(
+                                  dense: true, title: SelectableText(path)),
+                          ],
+                        ),
+                      if (completed)
+                        Row(children: [
+                          IconButton(
+                              tooltip: '复制回复',
+                              onPressed: () => Clipboard.setData(
+                                  ClipboardData(text: output)),
+                              icon: const Icon(Icons.copy_outlined, size: 17)),
+                          PopupMenuButton<String>(
+                              tooltip: '更多回复操作',
+                              onSelected: (action) =>
+                                  _replyAction(action, id, output),
+                              itemBuilder: (_) => [
+                                    const PopupMenuItem(
+                                        value: 'follow', child: Text('追问')),
+                                    PopupMenuItem(
+                                        value: 'new',
+                                        enabled: widget.onContinueInNew != null,
+                                        child: const Text('在新对话中继续')),
+                                    const PopupMenuItem(
+                                        value: 'delete', child: Text('删除')),
+                                    PopupMenuItem(
+                                        value: 'favorite',
+                                        child: Text(_favorites.contains(id)
+                                            ? '取消收藏'
+                                            : '收藏')),
+                                  ]),
+                        ]),
                     ],
                     if (turn['errorMessage'] != null)
                       EmployeeMessage('${turn['errorMessage']}'),
-                    if (_running(turn) && (execution == null || agentId == null))
+                    if (_running(turn) &&
+                        (execution == null || agentId == null))
                       const EmployeeMessage('正在处理'),
                     if (execution != null)
                       Align(
@@ -899,14 +1289,42 @@ class _EmployeeChatState extends State<EmployeeChat> {
     );
   }
 
-  Future<void> _execution(BuildContext context, String id) async {
-    final agentId = draft.conversation?['agentId']?.toString();
+  Future<void> _replyAction(String action, String id, String output) async {
+    if (action == 'follow') {
+      _focus.requestFocus();
+      return;
+    }
+    if (action == 'new') {
+      widget.onContinueInNew?.call(output);
+      return;
+    }
+    if (action == 'delete' &&
+        !await confirmAction(context, '删除回复', '从本机聊天视图移除此条回复？')) {
+      return;
+    }
+    final prefs = await SharedPreferences.getInstance();
+    if (!mounted) return;
+    if (action == 'delete') {
+      await prefs.setBool('reply.hidden.$id', true);
+      if (mounted) setState(() => _hiddenReplies.add(id));
+    } else if (action == 'favorite') {
+      final next = !_favorites.contains(id);
+      await prefs.setBool('reply.favorite.$id', next);
+      if (mounted) {
+        setState(() => next ? _favorites.add(id) : _favorites.remove(id));
+      }
+    }
+  }
+
+  Future<void> _execution(BuildContext context, String id,
+      {String? childAgentId}) async {
+    final agentId = childAgentId ?? draft.conversation?['agentId']?.toString();
     if (agentId == null) return;
     try {
       final base =
           '/agents/${Uri.encodeComponent(agentId)}/executions/${Uri.encodeComponent(id)}';
       final detail = object(await widget.api.get(base));
-      final logs = items(await widget.api.get('$base/logs', {'size': '30'}));
+      final children = items(detail['childExecutions']);
       final approval = object(detail['pendingApproval']);
       final approvalId = approval['approvalId'] as String?;
       final allowed =
@@ -923,6 +1341,26 @@ class _EmployeeChatState extends State<EmployeeChat> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text('状态 ${detail['status']}'),
+                        EmployeeExecutionActivity(
+                            api: widget.api,
+                            agentId: agentId,
+                            executionId: id,
+                            active: _running({'state': detail['status']}),
+                            state: '${detail['status']}',
+                            initiallyExpanded: true,
+                            onStateChanged: _load),
+                        for (final child in children)
+                          ListTile(
+                            leading: const Icon(Icons.smart_toy_outlined),
+                            title: Text(
+                                '${child['teamMemberRoleName'] ?? '子 Agent'}'),
+                            subtitle: Text('${child['status']}'),
+                            trailing: const Icon(Icons.chevron_right),
+                            onTap: () => _execution(
+                                context, '${child['executionId']}',
+                                childAgentId:
+                                    child['agentId']?.toString() ?? agentId),
+                          ),
                         if (approvalId != null) ...[
                           const SizedBox(height: 16),
                           Text('企业策略审批',
@@ -933,9 +1371,6 @@ class _EmployeeChatState extends State<EmployeeChat> {
                               .convert(approval['arguments'])),
                           const SizedBox(height: 16),
                         ],
-                        for (final log in logs)
-                          SelectableText(
-                              '${log['message'] ?? log['logContent'] ?? ''}'),
                       ],
                     ))),
                 actions: [

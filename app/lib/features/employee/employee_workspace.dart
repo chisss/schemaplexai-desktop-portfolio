@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/foundation.dart';
@@ -18,6 +19,80 @@ import 'employee_project_path.dart';
 import 'employee_settings.dart';
 import 'employee_workbench.dart';
 import 'employee_services.dart';
+
+class _ProjectFolder extends StatefulWidget {
+  const _ProjectFolder({super.key, required this.directory, this.label});
+  final Directory directory;
+  final String? label;
+
+  @override
+  State<_ProjectFolder> createState() => _ProjectFolderState();
+}
+
+class _ProjectFolderState extends State<_ProjectFolder> {
+  Future<List<FileSystemEntity>>? _entries;
+
+  Future<List<FileSystemEntity>> _read() async {
+    final entries = await widget.directory
+        .list(followLinks: false)
+        .where((entity) =>
+            entity.uri.pathSegments.where((part) => part.isNotEmpty).last !=
+            '.git')
+        .take(501)
+        .toList();
+    return entries
+      ..sort((a, b) =>
+          (a is Directory ? 0 : 1).compareTo(b is Directory ? 0 : 1) == 0
+              ? a.path.toLowerCase().compareTo(b.path.toLowerCase())
+              : a is Directory
+                  ? -1
+                  : 1);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (widget.label == null) _entries ??= _read();
+    final content = FutureBuilder<List<FileSystemEntity>>(
+      future: _entries,
+      builder: (context, snapshot) {
+        if (snapshot.hasError) return const ListTile(title: Text('无法读取此目录'));
+        if (!snapshot.hasData) return const LinearProgressIndicator();
+        final entries = snapshot.data!;
+        return Column(children: [
+          for (final entry in entries.take(500))
+            if (entry is Directory)
+              _ProjectFolder(
+                  key: ValueKey(entry.path),
+                  directory: entry,
+                  label: entry.uri.pathSegments
+                      .where((part) => part.isNotEmpty)
+                      .last)
+            else
+              ListTile(
+                  dense: true,
+                  leading: Icon(
+                      entry is Link ? Icons.link : Icons.description_outlined),
+                  title: Text(entry.uri.pathSegments.last,
+                      overflow: TextOverflow.ellipsis)),
+          if (entries.isEmpty) const ListTile(dense: true, title: Text('空目录')),
+          if (entries.length > 500)
+            const ListTile(dense: true, title: Text('仅显示前 500 项')),
+        ]);
+      },
+    );
+    if (widget.label == null) return content;
+    return ExpansionTile(
+      leading: const Icon(Icons.folder_outlined),
+      title: Text(widget.label!),
+      tilePadding: const EdgeInsets.only(left: 12),
+      childrenPadding: const EdgeInsets.only(left: 12),
+      onExpansionChanged: (open) {
+        if (open && _entries == null) setState(() => _entries = _read());
+      },
+      children: [if (_entries != null) content],
+    );
+  }
+}
 
 enum _Section {
   chat('新工作任务', Icons.add_comment_outlined),
@@ -196,10 +271,60 @@ class _EmployeeWorkspaceState extends State<EmployeeWorkspace> {
           : await _projectDirectory(projectId);
       if (!mounted) return;
       final directory =
-          stored ?? await getDirectoryPath(confirmButtonText: '审阅此目录');
+          stored ?? await getDirectoryPath(confirmButtonText: '使用此目录');
       if (!mounted || directory == null) return;
+      if (stored == null && projectId != null) {
+        await _projectPaths.write(projectId, directory);
+        _localDirectories[projectId] = Future.value(directory);
+        if (!mounted) return;
+        setState(() {});
+      }
       await showEmployeeGitReview(context,
           directory: directory, openDiff: diff);
+    } catch (error) {
+      if (mounted) reportError(context, error);
+    }
+  }
+
+  Future<void> _browseFiles(String? projectId) async {
+    try {
+      final stored = projectId == null
+          ? widget.controller.workspacePath
+          : await _projectDirectory(projectId);
+      final picked =
+          stored ?? await getDirectoryPath(confirmButtonText: '使用此目录');
+      if (!mounted || picked == null) return;
+      final directory = await resolveEmployeeProjectDirectory(picked);
+      if (stored == null && projectId != null) {
+        await _projectPaths.write(projectId, directory);
+        _localDirectories[projectId] = Future.value(directory);
+      }
+      if (!mounted) return;
+      setState(() {});
+      await showDialog<void>(
+          context: context,
+          builder: (context) => AlertDialog(
+                title: const Text('项目文件'),
+                content: SizedBox(
+                    width: 620,
+                    height: 460,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        SelectableText(directory),
+                        const Divider(),
+                        Expanded(
+                            child: ListView(children: [
+                          _ProjectFolder(directory: Directory(directory))
+                        ])),
+                      ],
+                    )),
+                actions: [
+                  TextButton(
+                      onPressed: () => Navigator.pop(context),
+                      child: const Text('关闭'))
+                ],
+              ));
     } catch (error) {
       if (mounted) reportError(context, error);
     }
@@ -693,6 +818,16 @@ class _EmployeeWorkspaceState extends State<EmployeeWorkspace> {
               unawaited(_refresh());
             },
             onTools: _showLocalOperations,
+            onConfirmTool: widget.onConfirmTool,
+            onContinueInNew: (output) {
+              final next = ChatDraft(
+                  type: _draft.type,
+                  project: _draft.project,
+                  expert: _draft.expert,
+                  workbench: _draft.workbench);
+              next.text = '请基于以下结论继续：\n\n$output';
+              _chat(next);
+            },
             onAuthorize: widget.onAuthorize,
           ),
         _Section.workbenches => EmployeeWorkbenchPage(
@@ -829,6 +964,13 @@ class _EmployeeWorkspaceState extends State<EmployeeWorkspace> {
                     action: () => _reviewCode(projectId, diff: true),
                   ),
                 ],
+                if (isChat || projectId != null)
+                  _toolbarAction(
+                    compact: compact,
+                    label: '文件',
+                    icon: Icons.folder_copy_outlined,
+                    action: () => _browseFiles(projectId),
+                  ),
               ],
             ),
           ),
