@@ -15,7 +15,8 @@ abstract final class DesktopTheme {
       surface: Color(dark ? 0xFF24262C : 0xFFFFFFFF),
       onSurface: Color(dark ? 0xFFF1F2F8 : 0xFF202536),
       onSurfaceVariant: Color(dark ? 0xFFB9BECA : 0xFF5C657B),
-      outline: Color(dark ? 0xFF555B69 : 0xFFC6CCDE),
+      // 必要控件边界需达到 WCAG 非文本对比度 3:1。
+      outline: Color(dark ? 0xFF8792A6 : 0xFF738099),
       outlineVariant: Color(dark ? 0xFF393C46 : 0xFFE6E9F4),
       surfaceContainerLowest: Color(dark ? 0xFF17191E : 0xFFFFFFFF),
       surfaceContainerLow: Color(dark ? 0xFF1E2025 : 0xFFF3F5FA),
@@ -187,8 +188,8 @@ abstract final class DesktopTheme {
         horizontalTitleGap: 10,
         titleTextStyle: text.titleSmall?.copyWith(fontWeight: FontWeight.w500),
         subtitleTextStyle: text.bodySmall,
-        selectedTileColor: scheme.primaryContainer,
-        selectedColor: scheme.onPrimaryContainer,
+        selectedTileColor: scheme.surfaceContainerHigh,
+        selectedColor: scheme.primary,
         shape: RoundedRectangleBorder(borderRadius: buttonRadius),
       ),
       chipTheme: ChipThemeData(

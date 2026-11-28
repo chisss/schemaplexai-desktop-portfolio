@@ -5,9 +5,15 @@ import 'enterprise_controller.dart';
 
 class ArtifactSection extends StatelessWidget {
   const ArtifactSection(
-      {super.key, required this.controller, required this.output});
+      {super.key,
+      required this.controller,
+      required this.output,
+      this.sourceExecutionId,
+      this.onOpen});
   final EnterpriseController controller;
   final String output;
+  final String? sourceExecutionId;
+  final ValueChanged<ArtifactReference>? onOpen;
 
   @override
   Widget build(BuildContext context) {
@@ -17,17 +23,27 @@ class ArtifactSection extends StatelessWidget {
     if (references.isEmpty) return const SizedBox.shrink();
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       const SizedBox(height: 16),
-      Text('交互产物', style: Theme.of(context).textTheme.titleMedium),
+      Text('工作产物', style: Theme.of(context).textTheme.titleMedium),
       const SizedBox(height: 8),
-      for (var i = 0; i < references.length; i++)
+      for (final reference in references)
         Card(
           margin: const EdgeInsets.only(bottom: 8),
           child: ListTile(
             leading: const Icon(Icons.inventory_2_outlined),
-            title: Text('Agent 产物 ${i + 1}'),
-            subtitle: const Text('查看内容、预览或保存到本机'),
+            title: Text('企业产物 · ${reference.id}'),
+            subtitle: Text([
+              '同源受控产物',
+              if (sourceExecutionId != null) '来源任务 $sourceExecutionId',
+            ].join(' · ')),
             trailing: const Icon(Icons.chevron_right),
-            onTap: () => _openArtifact(context, controller, references[i]),
+            onTap: () {
+              final open = onOpen;
+              if (open != null) {
+                open(reference);
+              } else {
+                _openArtifact(context, controller, reference);
+              }
+            },
           ),
         ),
     ]);
@@ -105,9 +121,13 @@ class _ArtifactLinkDialogState extends State<_ArtifactLinkDialog> {
 
 class ArtifactView extends StatefulWidget {
   const ArtifactView(
-      {super.key, required this.controller, required this.reference});
+      {super.key,
+      required this.controller,
+      required this.reference,
+      this.embedded = false});
   final EnterpriseController controller;
   final ArtifactReference reference;
+  final bool embedded;
   @override
   State<ArtifactView> createState() => _ArtifactViewState();
 }
@@ -209,61 +229,65 @@ class _ArtifactViewState extends State<ArtifactView> {
   Widget build(BuildContext context) {
     final active = _client?.isActive ?? false;
     final artifact = active ? _artifact : null;
-    return Dialog(
-        child: SizedBox(
-      width: 820,
-      height: 660,
-      child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Row(children: [
-                Expanded(
-                    child: Text(artifact?.title ?? '企业产物',
-                        style: Theme.of(context).textTheme.titleLarge,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis)),
-                IconButton(
-                    onPressed: () => Navigator.pop(context),
-                    tooltip: '关闭产物',
-                    icon: const Icon(Icons.close)),
-              ]),
-              if (artifact != null)
-                Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 12),
-                    child: Text(
-                        '${artifact.format.toUpperCase()} · ${artifact.mimeType}'
-                        '${artifact.versions > 0 ? ' · ${artifact.versions} 个版本' : ''}',
-                        style: const TextStyle(color: Color(0xFF657286)))),
-              if (_error != null)
-                Padding(
-                    padding: const EdgeInsets.only(bottom: 12),
-                    child: Text(_error!,
-                        style: TextStyle(
-                            color: Theme.of(context).colorScheme.error))),
-              Expanded(
-                  child: _loading
-                      ? const Center(child: CircularProgressIndicator())
-                      : artifact == null
-                          ? const Center(child: Text('当前会话无法查看此产物。'))
-                          : _preview(artifact)),
-              if (_savedPath != null && active)
-                Padding(
-                    padding: const EdgeInsets.only(top: 12),
-                    child: SelectableText('已保存：$_savedPath')),
-              const SizedBox(height: 16),
-              Align(
-                  alignment: Alignment.centerRight,
-                  child: FilledButton.icon(
-                    onPressed:
-                        artifact == null || _loading || _saving ? null : _save,
-                    icon: const Icon(Icons.download_outlined),
-                    label: Text(_saving ? '正在保存…' : '保存到工作目录'),
-                  )),
-            ],
-          )),
-    ));
+    final content = Padding(
+      padding: const EdgeInsets.all(24),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(children: [
+            Expanded(
+                child: Text(artifact?.title ?? '企业产物',
+                    style: Theme.of(context).textTheme.titleLarge,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis)),
+            if (!widget.embedded)
+              IconButton(
+                  onPressed: () => Navigator.pop(context),
+                  tooltip: '关闭产物',
+                  icon: const Icon(Icons.close)),
+          ]),
+          if (artifact != null)
+            Padding(
+                padding: const EdgeInsets.symmetric(vertical: 12),
+                child: Text(
+                    '${artifact.format.toUpperCase()} · ${artifact.mimeType}'
+                    '${artifact.versions > 0 ? ' · ${artifact.versions} 个版本' : ''}',
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                        color:
+                            Theme.of(context).colorScheme.onSurfaceVariant))),
+          if (_error != null)
+            Padding(
+                padding: const EdgeInsets.only(bottom: 12),
+                child: Text(_error!,
+                    style:
+                        TextStyle(color: Theme.of(context).colorScheme.error))),
+          Expanded(
+              child: _loading
+                  ? const Center(child: CircularProgressIndicator())
+                  : artifact == null
+                      ? const Center(child: Text('当前会话无法查看此产物。'))
+                      : _preview(artifact)),
+          if (_savedPath != null && active)
+            Padding(
+                padding: const EdgeInsets.only(top: 12),
+                child: SelectableText('已保存：$_savedPath')),
+          const SizedBox(height: 16),
+          Align(
+              alignment: Alignment.centerRight,
+              child: FilledButton.icon(
+                onPressed:
+                    artifact == null || _loading || _saving ? null : _save,
+                icon: const Icon(Icons.download_outlined),
+                label: Text(_saving ? '正在保存…' : '保存到工作目录'),
+              )),
+        ],
+      ),
+    );
+    return widget.embedded
+        ? content
+        : Dialog(
+            child: SizedBox(width: 820, height: 660, child: content),
+          );
   }
 
   Widget _preview(ServerArtifact artifact) {

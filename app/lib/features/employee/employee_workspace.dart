@@ -14,11 +14,13 @@ import 'employee_api.dart';
 import 'employee_chat.dart';
 import 'employee_components.dart';
 import 'employee_git_review.dart';
+import 'employee_models.dart';
 import 'employee_ontology.dart';
 import 'employee_project_path.dart';
 import 'employee_settings.dart';
 import 'employee_workbench.dart';
 import 'employee_services.dart';
+import 'employee_widgets.dart';
 
 class _ProjectFolder extends StatefulWidget {
   const _ProjectFolder({super.key, required this.directory, this.label});
@@ -134,6 +136,7 @@ class _EmployeeWorkspaceState extends State<EmployeeWorkspace> {
   late final _projectPaths = EmployeeProjectPaths(_api.session);
   final _localDirectories = <String, Future<String?>>{};
   final _shell = GlobalKey<ScaffoldState>();
+  final _sidebarResizeFocus = FocusNode(debugLabel: '侧栏宽度');
   late Future<Json> _bootstrap;
   _Section _section = _Section.chat;
   _Section _beforeSettings = _Section.chat;
@@ -150,6 +153,8 @@ class _EmployeeWorkspaceState extends State<EmployeeWorkspace> {
   double _sidebarWidth = 258;
   int _notificationCount = 0, _refreshNumber = 0;
   Timer? _refreshTimer;
+  DesktopPreferences? _viewPreferences;
+  bool _viewPreferencesApplied = false;
 
   @override
   void initState() {
@@ -169,12 +174,34 @@ class _EmployeeWorkspaceState extends State<EmployeeWorkspace> {
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final preferences = DesktopPreferences.of(context);
+    if (identical(_viewPreferences, preferences)) return;
+    _viewPreferences = preferences;
+    unawaited(_restoreViewPreferences(preferences));
+  }
+
+  Future<void> _restoreViewPreferences(DesktopPreferences preferences) async {
+    await preferences.ready;
+    if (!mounted || _viewPreferencesApplied) return;
+    setState(() {
+      _viewPreferencesApplied = true;
+      _sidebarWidth = preferences.sidebarWidth;
+      _collapsed = preferences.sidebarCollapsed;
+      _showProjects = preferences.projectsExpanded;
+      _showRecent = preferences.recentExpanded;
+    });
+  }
+
+  @override
   void dispose() {
     _refreshTimer?.cancel();
     if (defaultTargetPlatform == TargetPlatform.macOS) {
       _menu.setMethodCallHandler(null);
       unawaited(_notifyMenu(false));
     }
+    _sidebarResizeFocus.dispose();
     super.dispose();
   }
 
@@ -217,6 +244,125 @@ class _EmployeeWorkspaceState extends State<EmployeeWorkspace> {
       if (mounted && request == _refreshNumber) {
         setState(() => _sidebarError = error);
       }
+    }
+  }
+
+  Future<void> _openCommandPalette() async {
+    final query = TextEditingController();
+    final choices = <_CommandChoice>[
+      _CommandChoice(
+        '新工作任务',
+        '开始新的企业任务',
+        Icons.edit_square,
+        () => _navigate(_Section.chat),
+      ),
+      for (final section in _Section.values.where(
+        (section) => section != _Section.settings && section != _Section.tools,
+      ))
+        _CommandChoice(
+          section.title,
+          '打开${section.title}',
+          section.icon,
+          () => _navigate(section),
+        ),
+      _CommandChoice(
+        '设置',
+        '外观、账户、本机权限与快捷键',
+        Icons.settings_outlined,
+        _openSettings,
+      ),
+      for (final project in _projects)
+        _CommandChoice(
+          '${project['name']}',
+          '项目 · ${project['description'] ?? '打开项目'}',
+          Icons.folder_outlined,
+          () => _showProject(project),
+        ),
+      for (final conversation in _recent)
+        _CommandChoice(
+          '${conversation['title']}',
+          '最近会话 · ${employeeStatusLabel(conversation['state'] ?? conversation['status'])}',
+          _conversationIcon(conversation),
+          () => _openConversation(conversation),
+        ),
+    ];
+    try {
+      final selected = await showDialog<_CommandChoice>(
+        context: context,
+        builder: (context) => StatefulBuilder(
+          builder: (context, setDialogState) {
+            final keyword = query.text.trim().toLowerCase();
+            final visible = keyword.isEmpty
+                ? choices
+                : choices
+                    .where((choice) => '${choice.label} ${choice.subtitle}'
+                        .toLowerCase()
+                        .contains(keyword))
+                    .toList();
+            return AlertDialog(
+              title: const Text('全局搜索'),
+              content: SizedBox(
+                width: 640,
+                height: 430,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    TextField(
+                      controller: query,
+                      autofocus: true,
+                      onChanged: (_) => setDialogState(() {}),
+                      onSubmitted: (_) {
+                        if (visible.isNotEmpty) {
+                          Navigator.pop(context, visible.first);
+                        }
+                      },
+                      decoration: const InputDecoration(
+                        hintText: '搜索会话、项目、页面或动作',
+                        prefixIcon: Icon(Icons.search),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    Expanded(
+                      child: visible.isEmpty
+                          ? const EmployeeEmptyState(
+                              title: '没有匹配结果',
+                              description: '尝试会话标题、项目名或页面名称。',
+                              kind: EmployeeEmptyKind.noMatches,
+                            )
+                          : ListView.separated(
+                              itemCount: visible.length,
+                              separatorBuilder: (_, __) =>
+                                  const Divider(height: 1),
+                              itemBuilder: (context, index) {
+                                final choice = visible[index];
+                                return ListTile(
+                                  leading: Icon(choice.icon, size: 19),
+                                  title: Text(choice.label),
+                                  subtitle: Text(choice.subtitle),
+                                  trailing: const Icon(Icons.keyboard_return,
+                                      size: 16),
+                                  onTap: () => Navigator.pop(context, choice),
+                                );
+                              },
+                            ),
+                    ),
+                  ],
+                ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(context),
+                  child: const Text('关闭'),
+                ),
+              ],
+            );
+          },
+        ),
+      );
+      if (!mounted || selected == null) return;
+      selected.open();
+    } finally {
+      query.dispose();
     }
   }
 
@@ -527,9 +673,91 @@ class _EmployeeWorkspaceState extends State<EmployeeWorkspace> {
         title: Tooltip(
             message: '${item['title']}',
             child: Text('${item['title']}', overflow: TextOverflow.ellipsis)),
-        trailing: _conversationMenu(item, reload),
+        trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+          if (_conversationSignal(item) case final signal?) signal,
+          _conversationMenu(item, reload),
+        ]),
         onTap: () => _openConversation(item),
       );
+
+  List<Widget> _recentGroupedRows() {
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final groups = <String, List<Json>>{
+      '今天': [],
+      '昨天': [],
+      '更早': [],
+    };
+    for (final item in _recent) {
+      final time = DateTime.tryParse(
+        '${item['lastActivityAt'] ?? item['updatedAt'] ?? item['createdAt'] ?? ''}',
+      )?.toLocal();
+      final date =
+          time == null ? null : DateTime(time.year, time.month, time.day);
+      final label = date == null
+          ? '更早'
+          : date == today
+              ? '今天'
+              : date == today.subtract(const Duration(days: 1))
+                  ? '昨天'
+                  : '更早';
+      groups[label]!.add(item);
+    }
+    return [
+      for (final entry in groups.entries)
+        if (entry.value.isNotEmpty) ...[
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 9, 8, 3),
+            child: Text(
+              entry.key,
+              style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                    color: Theme.of(context).colorScheme.onSurfaceVariant,
+                  ),
+            ),
+          ),
+          ...entry.value.map(_conversationRow),
+        ],
+    ];
+  }
+
+  Widget? _conversationSignal(Json item) {
+    final state = '${item['state'] ?? item['status'] ?? ''}'.toLowerCase();
+    final unread = item['unreadCount'];
+    final approvals =
+        item['pendingApprovalCount'] ?? item['approvalCount'] ?? 0;
+    if (state == 'running' || state == 'queued') {
+      return Tooltip(
+        message: '任务进行中',
+        child: Padding(
+          padding: const EdgeInsets.only(right: 2),
+          child: Icon(
+            Icons.sync,
+            size: 15,
+            color: Theme.of(context).colorScheme.primary,
+          ),
+        ),
+      );
+    }
+    if (approvals is num && approvals > 0) {
+      return Tooltip(
+        message: '待审批 $approvals',
+        child: Badge(
+          label: Text('$approvals'),
+          child: const Icon(Icons.shield_outlined, size: 16),
+        ),
+      );
+    }
+    if (unread is num && unread > 0) {
+      return Tooltip(
+        message: '未读 $unread',
+        child: Badge(
+          label: Text('$unread'),
+          child: const Icon(Icons.markunread_outlined, size: 16),
+        ),
+      );
+    }
+    return null;
+  }
 
   Widget _nav(_Section section) => ListTile(
         dense: true,
@@ -567,6 +795,59 @@ class _EmployeeWorkspaceState extends State<EmployeeWorkspace> {
     ]);
   }
 
+  void _setSidebarWidth(double value, {bool persist = true}) {
+    final width = value.clamp(240.0, 320.0).toDouble();
+    setState(() => _sidebarWidth = width);
+    if (persist) _persistSidebarWidth();
+  }
+
+  void _persistSidebarWidth() {
+    unawaited(
+      _viewPreferences?.setSidebarWidth(_sidebarWidth) ?? Future<void>.value(),
+    );
+  }
+
+  Widget _sidebarResizeHandle() => Tooltip(
+        message: '拖动调整侧栏；聚焦后可用左右方向键，Home 恢复默认宽度',
+        child: MouseRegion(
+          cursor: SystemMouseCursors.resizeLeftRight,
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: _sidebarResizeFocus.requestFocus,
+            onHorizontalDragUpdate: (event) => _setSidebarWidth(
+              _sidebarWidth + event.delta.dx,
+              persist: false,
+            ),
+            onHorizontalDragEnd: (_) => _persistSidebarWidth(),
+            child: Focus(
+              focusNode: _sidebarResizeFocus,
+              onKeyEvent: (_, event) {
+                if (event is! KeyDownEvent) return KeyEventResult.ignored;
+                final step =
+                    HardwareKeyboard.instance.isShiftPressed ? 30.0 : 10.0;
+                if (event.logicalKey == LogicalKeyboardKey.arrowLeft) {
+                  _setSidebarWidth(_sidebarWidth - step);
+                  return KeyEventResult.handled;
+                }
+                if (event.logicalKey == LogicalKeyboardKey.arrowRight) {
+                  _setSidebarWidth(_sidebarWidth + step);
+                  return KeyEventResult.handled;
+                }
+                if (event.logicalKey == LogicalKeyboardKey.home) {
+                  _setSidebarWidth(258);
+                  return KeyEventResult.handled;
+                }
+                return KeyEventResult.ignored;
+              },
+              child: const SizedBox(
+                width: 9,
+                child: VerticalDivider(width: 9),
+              ),
+            ),
+          ),
+        ),
+      );
+
   Widget _sidebar() {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
@@ -601,9 +882,9 @@ class _EmployeeWorkspaceState extends State<EmployeeWorkspace> {
                         overflow: TextOverflow.ellipsis),
                   ),
                   IconButton(
-                    tooltip: '搜索会话',
+                    tooltip: '全局搜索 (⌘/Ctrl+K)',
                     icon: const Icon(Icons.search, size: 19),
-                    onPressed: () => _navigate(_Section.recent),
+                    onPressed: _openCommandPalette,
                   ),
                 ]),
               ),
@@ -642,8 +923,13 @@ class _EmployeeWorkspaceState extends State<EmployeeWorkspace> {
                     _sidebarGroup(
                       '项目',
                       expanded: _showProjects,
-                      toggle: () =>
-                          setState(() => _showProjects = !_showProjects),
+                      toggle: () {
+                        final value = !_showProjects;
+                        setState(() => _showProjects = value);
+                        unawaited(
+                            _viewPreferences?.setProjectsExpanded(value) ??
+                                Future<void>.value());
+                      },
                       action: PopupMenuButton<String>(
                         tooltip: '添加项目',
                         icon: const Icon(Icons.add, size: 18),
@@ -680,14 +966,19 @@ class _EmployeeWorkspaceState extends State<EmployeeWorkspace> {
                     _sidebarGroup(
                       '最近',
                       expanded: _showRecent,
-                      toggle: () => setState(() => _showRecent = !_showRecent),
+                      toggle: () {
+                        final value = !_showRecent;
+                        setState(() => _showRecent = value);
+                        unawaited(_viewPreferences?.setRecentExpanded(value) ??
+                            Future<void>.value());
+                      },
                       action: IconButton(
                         tooltip: '查看最近',
                         icon: const Icon(Icons.history, size: 18),
                         onPressed: () => _navigate(_Section.recent),
                       ),
                     ),
-                    if (_showRecent) ..._recent.map(_conversationRow),
+                    if (_showRecent) ..._recentGroupedRows(),
                     if (_sidebarError != null)
                       EmployeeMessage('侧栏同步失败', retry: _refresh),
                   ],
@@ -728,12 +1019,12 @@ class _EmployeeWorkspaceState extends State<EmployeeWorkspace> {
         builder: (index) => EmployeeList(
           key: ValueKey(index),
           title: index == 0 ? '会话' : '已归档',
-          load: (page, keyword) async => items(await _api.get(
-              '/desktop/conversations', {
+          groupByDate: true,
+          load: (page, keyword) => _api.get('/desktop/conversations', {
             'page': '$page',
             'keyword': keyword,
-            'archived': '${index == 1}'
-          })),
+            'archived': '${index == 1}',
+          }),
           tile: (context, item, reload) => _conversationRow(item, reload),
         ),
       );
@@ -769,8 +1060,7 @@ class _EmployeeWorkspaceState extends State<EmployeeWorkspace> {
             icon: const Icon(Icons.add),
             label: const Text('新建项目'))
       ],
-      load: (page, _) async =>
-          items(await _api.get('/employee-projects', {'page': '$page'})),
+      load: (page, _) => _api.get('/employee-projects', {'page': '$page'}),
       tile: (_, row, __) => ListTile(
         leading: const Icon(Icons.folder_outlined),
         title: Text('${row['name']}'),
@@ -852,27 +1142,52 @@ class _EmployeeWorkspaceState extends State<EmployeeWorkspace> {
         _Section.schedules => EmployeeSchedulePage(api: _api),
         _Section.workflows =>
           EmployeeWorkflowPage(api: _api, bootstrap: bootstrap),
-        _Section.data => EmployeeDataPage(
-            key: _dataPageKey,
-            api: _api,
-            conversation: _dataConversation,
-            onConversationCreated: (conversation) {
-              _dataConversation = conversation;
-            },
-            onActivity: _refresh,
-            onOpenOntology: bootstrap['canViewOntology'] == false
-                ? null
-                : () => Navigator.of(context).push<void>(MaterialPageRoute(
-                      builder: (_) => EmployeeOntologyPage(
-                        api: _api,
-                        canManage: bootstrap['canManageOntology'] != false,
-                        canPublish: bootstrap['canPublishOntology'] as bool?,
-                        canViewSources:
-                            bootstrap['canViewOntologySources'] != false,
-                        canScanSources:
-                            bootstrap['canScanOntologySources'] != false,
-                      ),
-                    ))),
+        _Section.data => Builder(builder: (context) {
+            final ontologyCapability =
+                capabilityState(bootstrap, 'canViewOntology');
+            final canViewOntology =
+                ontologyCapability == CapabilityState.allowed;
+            final canManageOntology =
+                capabilityState(bootstrap, 'canManageOntology') ==
+                    CapabilityState.allowed;
+            return EmployeeDataPage(
+              key: _dataPageKey,
+              api: _api,
+              conversation: _dataConversation,
+              onConversationCreated: (conversation) {
+                _dataConversation = conversation;
+              },
+              onActivity: _refresh,
+              capabilityNotice: switch (ontologyCapability) {
+                CapabilityState.allowed => null,
+                CapabilityState.unavailable => '当前账号没有本体配置权限，管理入口已隐藏。',
+                CapabilityState.unknown => '本体能力状态尚未同步，暂不显示管理入口。请刷新后重试。',
+              },
+              onOpenOntology: canViewOntology
+                  ? () => Navigator.of(context).push<void>(MaterialPageRoute(
+                        builder: (_) => EmployeeOntologyPage(
+                          api: _api,
+                          canManage: canManageOntology,
+                          canPublish: capabilityState(
+                                bootstrap,
+                                'canPublishOntology',
+                              ) ==
+                              CapabilityState.allowed,
+                          canViewSources: capabilityState(
+                                bootstrap,
+                                'canViewOntologySources',
+                              ) ==
+                              CapabilityState.allowed,
+                          canScanSources: capabilityState(
+                                bootstrap,
+                                'canScanOntologySources',
+                              ) ==
+                              CapabilityState.allowed,
+                        ),
+                      ))
+                  : null,
+            );
+          }),
         _Section.inbox => EmployeeInboxPage(api: _api, onActivity: _refresh),
         _Section.projects => _projectsPage(),
         _Section.recent => _recentPage(),
@@ -918,9 +1233,16 @@ class _EmployeeWorkspaceState extends State<EmployeeWorkspace> {
                 IconButton(
                   tooltip: '切换侧栏',
                   icon: const Icon(Icons.view_sidebar_outlined, size: 19),
-                  onPressed: () => narrow
-                      ? _shell.currentState?.openDrawer()
-                      : setState(() => _collapsed = !_collapsed),
+                  onPressed: () {
+                    if (narrow) {
+                      _shell.currentState?.openDrawer();
+                      return;
+                    }
+                    final value = !_collapsed;
+                    setState(() => _collapsed = value);
+                    unawaited(_viewPreferences?.setSidebarCollapsed(value) ??
+                        Future<void>.value());
+                  },
                 ),
                 const SizedBox(width: 9),
                 Expanded(
@@ -1006,6 +1328,10 @@ class _EmployeeWorkspaceState extends State<EmployeeWorkspace> {
                 _OpenSettings(),
             SingleActivator(LogicalKeyboardKey.comma, control: true):
                 _OpenSettings(),
+            SingleActivator(LogicalKeyboardKey.keyK, meta: true):
+                _OpenCommands(),
+            SingleActivator(LogicalKeyboardKey.keyK, control: true):
+                _OpenCommands(),
           },
           child: Actions(
               actions: {
@@ -1013,6 +1339,8 @@ class _EmployeeWorkspaceState extends State<EmployeeWorkspace> {
                     onInvoke: (_) => _navigate(_Section.chat)),
                 _OpenSettings: CallbackAction<_OpenSettings>(
                     onInvoke: (_) => _openSettings()),
+                _OpenCommands: CallbackAction<_OpenCommands>(
+                    onInvoke: (_) => _openCommandPalette()),
               },
               child: Focus(
                   autofocus: true,
@@ -1024,18 +1352,7 @@ class _EmployeeWorkspaceState extends State<EmployeeWorkspace> {
                     body: Row(children: [
                       if (showSidebar)
                         SizedBox(width: _sidebarWidth, child: _sidebar()),
-                      if (showSidebar)
-                        MouseRegion(
-                            cursor: SystemMouseCursors.resizeLeftRight,
-                            child: GestureDetector(
-                              behavior: HitTestBehavior.opaque,
-                              onHorizontalDragUpdate: (event) => setState(() {
-                                _sidebarWidth = (_sidebarWidth + event.delta.dx)
-                                    .clamp(240, 320);
-                              }),
-                              child: const SizedBox(
-                                  width: 5, child: VerticalDivider(width: 5)),
-                            )),
+                      if (showSidebar) _sidebarResizeHandle(),
                       Expanded(
                           child: Column(
                               crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1091,6 +1408,19 @@ class _NewChat extends Intent {
 
 class _OpenSettings extends Intent {
   const _OpenSettings();
+}
+
+class _OpenCommands extends Intent {
+  const _OpenCommands();
+}
+
+class _CommandChoice {
+  const _CommandChoice(this.label, this.subtitle, this.icon, this.open);
+
+  final String label;
+  final String subtitle;
+  final IconData icon;
+  final VoidCallback open;
 }
 
 class EmployeeProjectDetail extends StatefulWidget {

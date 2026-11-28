@@ -42,6 +42,8 @@ class _EmployeeExecutionActivityState extends State<EmployeeExecutionActivity> {
   bool _loading = false;
   bool _refreshPending = false;
   bool _snapshotFailed = false;
+  int _snapshotRequest = 0;
+  int _streamGeneration = 0;
 
   @override
   void initState() {
@@ -50,7 +52,8 @@ class _EmployeeExecutionActivityState extends State<EmployeeExecutionActivity> {
     if (widget.active) {
       _connect();
     }
-    if (widget.active || _expanded || widget.onEditedFiles != null) {
+    // 历史会话只保留折叠摘要，展开执行过程后才读取活动，避免逐条执行请求风暴。
+    if (widget.active || _expanded) {
       unawaited(_readSnapshot());
     }
   }
@@ -58,13 +61,27 @@ class _EmployeeExecutionActivityState extends State<EmployeeExecutionActivity> {
   @override
   void didUpdateWidget(covariant EmployeeExecutionActivity oldWidget) {
     super.didUpdateWidget(oldWidget);
+    final executionChanged = oldWidget.agentId != widget.agentId ||
+        oldWidget.executionId != widget.executionId;
+    if (executionChanged) {
+      _disconnect();
+      _snapshotRequest++;
+      _steps.clear();
+      _expandedSteps.clear();
+      _snapshotFailed = false;
+      _loading = false;
+      _refreshPending = false;
+      if (widget.active) _connect();
+      if (widget.active || _expanded) unawaited(_readSnapshot());
+      return;
+    }
     if (oldWidget.active == widget.active) return;
     if (widget.active) {
       _connect();
     } else {
       _disconnect();
     }
-    unawaited(_readSnapshot());
+    if (widget.active || _expanded) unawaited(_readSnapshot());
   }
 
   @override
@@ -74,6 +91,7 @@ class _EmployeeExecutionActivityState extends State<EmployeeExecutionActivity> {
   }
 
   void _disconnect() {
+    _streamGeneration++;
     _reconnect?.cancel();
     _reconnect = null;
     unawaited(_subscription?.cancel());
@@ -82,16 +100,31 @@ class _EmployeeExecutionActivityState extends State<EmployeeExecutionActivity> {
 
   void _connect() {
     if (!mounted || !widget.active || _subscription != null) return;
+    final generation = ++_streamGeneration;
+    final agentId = widget.agentId;
+    final executionId = widget.executionId;
     _subscription = widget.api.session
-        .workspaceEventData(widget.agentId, widget.executionId)
+        .workspaceEventData(agentId, executionId)
         .timeout(const Duration(seconds: 75))
-        .listen(_receive,
-            onError: (Object _) => _retryStream(),
-            onDone: _retryStream,
+        .listen((event) {
+      if (generation == _streamGeneration &&
+          agentId == widget.agentId &&
+          executionId == widget.executionId) {
+        _receive(event);
+      }
+    },
+            onError: (Object _) =>
+                _retryStream(generation, agentId, executionId),
+            onDone: () => _retryStream(generation, agentId, executionId),
             cancelOnError: true);
   }
 
-  void _retryStream() {
+  void _retryStream(int generation, String agentId, String executionId) {
+    if (generation != _streamGeneration ||
+        agentId != widget.agentId ||
+        executionId != widget.executionId) {
+      return;
+    }
     _subscription = null;
     if (!mounted || !widget.active) return;
     _reconnect ??= Timer(const Duration(seconds: 3), () {
@@ -122,17 +155,26 @@ class _EmployeeExecutionActivityState extends State<EmployeeExecutionActivity> {
   }
 
   Future<void> _readSnapshot() async {
+    if (!widget.active && !_expanded) return;
     if (_loading) {
       _refreshPending = true;
       return;
     }
+    final request = ++_snapshotRequest;
+    final agentId = widget.agentId;
+    final executionId = widget.executionId;
     setState(() => _loading = true);
     try {
-      final agent = Uri.encodeComponent(widget.agentId);
-      final execution = Uri.encodeComponent(widget.executionId);
+      final agent = Uri.encodeComponent(agentId);
+      final execution = Uri.encodeComponent(executionId);
       final result =
           await widget.api.get('/agents/$agent/executions/$execution/activity');
-      if (!mounted) return;
+      if (!mounted ||
+          request != _snapshotRequest ||
+          agentId != widget.agentId ||
+          executionId != widget.executionId) {
+        return;
+      }
       setState(() {
         for (final value in items(result)) {
           final step = _ActivityStep.decode(value);
@@ -140,12 +182,24 @@ class _EmployeeExecutionActivityState extends State<EmployeeExecutionActivity> {
         }
         _snapshotFailed = false;
       });
-      if (items(result).isEmpty && !widget.active) {
-        for (var page = 1; mounted; page++) {
+      if (items(result).isEmpty && !widget.active && _expanded) {
+        // 日志仅作为显式展开后的兜底证据，并限制页数，绝不读取无界历史。
+        for (var page = 1; mounted && page <= 3; page++) {
+          if (request != _snapshotRequest ||
+              agentId != widget.agentId ||
+              executionId != widget.executionId ||
+              !_expanded) {
+            return;
+          }
           final logs = object(await widget.api.get(
               '/agents/$agent/executions/$execution/logs',
               {'page': '$page', 'size': '100'}));
-          if (!mounted) return;
+          if (!mounted ||
+              request != _snapshotRequest ||
+              agentId != widget.agentId ||
+              executionId != widget.executionId) {
+            return;
+          }
           setState(() {
             for (final log in items(logs)) {
               final time = DateTime.tryParse('${log['createdAt']}');
@@ -163,8 +217,10 @@ class _EmployeeExecutionActivityState extends State<EmployeeExecutionActivity> {
                   (log['summary'] ?? log['contentPreview'])?.toString(), {}));
             }
           });
-          if ((logs['total'] as num? ?? 0) <= page * 100 || items(logs).isEmpty)
+          if ((logs['total'] as num? ?? 0) <= page * 100 ||
+              items(logs).isEmpty) {
             break;
+          }
         }
       }
       widget.onEditedFiles?.call(_steps.values
@@ -174,9 +230,17 @@ class _EmployeeExecutionActivityState extends State<EmployeeExecutionActivity> {
           .toSet()
           .toList());
     } catch (_) {
-      if (mounted) setState(() => _snapshotFailed = true);
+      if (mounted &&
+          request == _snapshotRequest &&
+          agentId == widget.agentId &&
+          executionId == widget.executionId) {
+        setState(() => _snapshotFailed = true);
+      }
     } finally {
-      if (mounted) {
+      if (mounted &&
+          request == _snapshotRequest &&
+          agentId == widget.agentId &&
+          executionId == widget.executionId) {
         setState(() => _loading = false);
         if (_refreshPending) {
           _refreshPending = false;

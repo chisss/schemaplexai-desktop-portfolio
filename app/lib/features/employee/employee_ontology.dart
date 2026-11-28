@@ -31,13 +31,15 @@ class _EmployeeOntologyPageState extends State<EmployeeOntologyPage> {
   Future<List<Json>> _loadScopes() async =>
       items(await widget.api.get('/semantic/scopes'));
 
-  Future<List<Json>> _load(int page, String keyword) async =>
-      items(await widget.api.get('/semantic/models', {
-        'page': '$page',
-        'size': '20',
-        if (keyword.isNotEmpty) 'keyword': keyword,
-        if (_scopeId != null) 'scopeId': _scopeId!,
-      }));
+  Future<dynamic> _load(int page, String keyword) => widget.api.get(
+        '/semantic/models',
+        {
+          'page': '$page',
+          'size': '20',
+          if (keyword.isNotEmpty) 'keyword': keyword,
+          if (_scopeId != null) 'scopeId': _scopeId!,
+        },
+      );
 
   Future<void> _open(Json model) => Navigator.of(context).push<void>(
         MaterialPageRoute(

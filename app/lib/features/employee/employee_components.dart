@@ -2,6 +2,10 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import 'employee_api.dart';
+import 'employee_models.dart';
+import 'employee_widgets.dart';
+
 class EmployeeMessage extends StatelessWidget {
   const EmployeeMessage(this.text, {super.key, this.retry});
   final String text;
@@ -53,11 +57,13 @@ class EmployeePage extends StatelessWidget {
       required this.title,
       required this.children,
       this.controller,
-      this.actions = const []});
+      this.actions = const [],
+      this.showTitle = true});
   final String title;
   final List<Widget> actions;
   final List<Widget> children;
   final ScrollController? controller;
+  final bool showTitle;
 
   @override
   Widget build(BuildContext context) => LayoutBuilder(
@@ -73,18 +79,23 @@ class EmployeePage extends StatelessWidget {
                 crossAxisAlignment: WrapCrossAlignment.center,
                 alignment: WrapAlignment.spaceBetween,
                 children: [
-                  Semantics(
-                    header: true,
-                    child: Text(title,
-                        style: Theme.of(context).textTheme.headlineSmall),
-                  ),
+                  if (showTitle)
+                    Semantics(
+                      header: true,
+                      child: Text(title,
+                          style: Theme.of(context).textTheme.headlineSmall),
+                    )
+                  else
+                    const SizedBox.shrink(),
                   if (actions.isNotEmpty)
                     Wrap(spacing: 8, runSpacing: 8, children: actions),
                 ],
               ),
-              const SizedBox(height: 18),
-              const Divider(height: 1),
-              const SizedBox(height: 20),
+              if (showTitle || actions.isNotEmpty) ...[
+                const SizedBox(height: 18),
+                const Divider(height: 1),
+                const SizedBox(height: 20),
+              ],
               ...children,
             ],
           );
@@ -100,17 +111,24 @@ class EmployeeList extends StatefulWidget {
     required this.tile,
     this.actions,
     this.empty = '暂无记录',
+    this.emptyDescription = '当前没有可显示的内容。',
+    this.emptyKind = EmployeeEmptyKind.notCreated,
+    this.emptyState,
     this.search = true,
+    this.groupByDate = false,
     this.refreshInterval,
   });
   final String title;
-  final Future<List<Map<String, dynamic>>> Function(int page, String query)
-      load;
+  final Future<dynamic> Function(int page, String query) load;
   final Widget Function(
       BuildContext context, Map<String, dynamic> row, VoidCallback reload) tile;
   final List<Widget> Function(VoidCallback reload)? actions;
   final String empty;
+  final String emptyDescription;
+  final EmployeeEmptyKind emptyKind;
+  final Widget Function(VoidCallback reload)? emptyState;
   final bool search;
+  final bool groupByDate;
   final Duration? refreshInterval;
 
   @override
@@ -119,14 +137,19 @@ class EmployeeList extends StatefulWidget {
 
 class _EmployeeListState extends State<EmployeeList> {
   final _search = TextEditingController();
-  late Future<List<Map<String, dynamic>>> _result;
+  var _records = <Json>[];
   int _page = 1;
+  int _pages = 1;
+  int _total = 0;
+  int _request = 0;
+  var _loading = false;
   Timer? _timer;
+  Object? _error;
 
   @override
   void initState() {
     super.initState();
-    _result = widget.load(_page, '');
+    unawaited(_load(reset: true));
     if (widget.refreshInterval case final interval?) {
       _timer = Timer.periodic(interval, (_) => _reload());
     }
@@ -140,77 +163,150 @@ class _EmployeeListState extends State<EmployeeList> {
   }
 
   void _reload() {
-    if (mounted) {
+    unawaited(_load());
+  }
+
+  Future<void> _load({bool reset = false, int? target}) async {
+    final request = ++_request;
+    final requestedPage = reset ? 1 : (target ?? _page);
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    try {
+      final slice =
+          jsonPage(await widget.load(requestedPage, _search.text.trim()));
+      if (!mounted || request != _request) return;
       setState(() {
-        _result = widget.load(_page, _search.text.trim());
+        _records = slice.records;
+        _page = slice.page;
+        _pages = slice.pages;
+        _total = slice.total;
       });
+    } catch (error) {
+      if (mounted && request == _request) setState(() => _error = error);
+    } finally {
+      if (mounted && request == _request) setState(() => _loading = false);
     }
   }
 
   @override
-  Widget build(BuildContext context) => FutureBuilder(
-        future: _result,
-        builder: (context, snapshot) {
-          final records = snapshot.data ?? [];
-          return EmployeePage(
-              title: widget.title,
-              actions: widget.actions?.call(_reload) ?? [],
-              children: [
-                if (widget.search)
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 16),
-                    child: TextField(
-                      controller: _search,
-                      onSubmitted: (_) {
-                        _page = 1;
-                        _reload();
-                      },
-                      decoration: InputDecoration(
-                        hintText: '搜索',
-                        prefixIcon: const Icon(Icons.search),
-                        suffixIcon: IconButton(
-                          tooltip: '搜索',
-                          icon: const Icon(Icons.arrow_forward),
-                          onPressed: () {
-                            _page = 1;
-                            _reload();
-                          },
-                        ),
-                      ),
-                    ),
+  Widget build(BuildContext context) {
+    final query = _search.text.trim();
+    final searching = query.isNotEmpty;
+    final empty = widget.emptyState?.call(_reload) ??
+        EmployeeEmptyState(
+          title: searching ? '没有匹配结果' : widget.empty,
+          description: searching
+              ? '没有找到与“$query”匹配的内容，可以清除筛选后查看全部。'
+              : widget.emptyDescription,
+          kind: searching ? EmployeeEmptyKind.noMatches : widget.emptyKind,
+          actionLabel: searching ? '清除筛选' : null,
+          onAction: searching
+              ? () {
+                  _search.clear();
+                  unawaited(_load(reset: true));
+                }
+              : null,
+        );
+    final tiles = <Widget>[];
+    String? previousGroup;
+    for (final row in _records) {
+      if (widget.groupByDate) {
+        final group = _dateGroup(row);
+        if (group != previousGroup) {
+          tiles.add(Padding(
+            padding: const EdgeInsets.fromLTRB(4, 12, 4, 4),
+            child: Text(
+              group,
+              style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                    color: Theme.of(context).colorScheme.onSurfaceVariant,
                   ),
-                if (snapshot.connectionState == ConnectionState.waiting)
-                  const LinearProgressIndicator(),
-                if (snapshot.hasError)
-                  EmployeeMessage('${snapshot.error}', retry: _reload),
-                if (!snapshot.hasError &&
-                    snapshot.connectionState == ConnectionState.done &&
-                    records.isEmpty)
-                  EmployeeMessage(widget.empty),
-                ...records.map((row) => widget.tile(context, row, _reload)),
-                if (_page > 1 || records.length >= 20)
-                  OverflowBar(children: [
-                    TextButton(
-                        onPressed: _page > 1
-                            ? () {
-                                _page--;
-                                _reload();
-                              }
-                            : null,
-                        child: const Text('上一页')),
-                    Text('第 $_page 页'),
-                    TextButton(
-                        onPressed: records.length >= 20
-                            ? () {
-                                _page++;
-                                _reload();
-                              }
-                            : null,
-                        child: const Text('下一页')),
-                  ]),
-              ]);
-        },
-      );
+            ),
+          ));
+          previousGroup = group;
+        }
+      }
+      tiles.add(widget.tile(context, row, _reload));
+    }
+    return EmployeePage(
+      title: widget.title,
+      actions: widget.actions?.call(_reload) ?? [],
+      children: [
+        if (widget.search)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 16),
+            child: TextField(
+              controller: _search,
+              onChanged: (_) => setState(() {}),
+              onSubmitted: (_) => unawaited(_load(reset: true)),
+              decoration: InputDecoration(
+                hintText: '搜索',
+                prefixIcon: const Icon(Icons.search),
+                suffixIcon: query.isEmpty
+                    ? IconButton(
+                        tooltip: '搜索',
+                        icon: const Icon(Icons.arrow_forward),
+                        onPressed: () => unawaited(_load(reset: true)),
+                      )
+                    : IconButton(
+                        tooltip: '清除搜索',
+                        icon: const Icon(Icons.close),
+                        onPressed: () {
+                          _search.clear();
+                          unawaited(_load(reset: true));
+                        },
+                      ),
+              ),
+            ),
+          ),
+        if (_loading) const LinearProgressIndicator(),
+        if (_error case final error?) EmployeeMessage('$error', retry: _reload),
+        if (!_loading && _error == null && _records.isEmpty) empty,
+        ...tiles,
+        if (_records.isNotEmpty && (_pages > 1 || _total > _records.length))
+          OverflowBar(
+            alignment: MainAxisAlignment.center,
+            children: [
+              TextButton(
+                onPressed: !_loading && _page > 1
+                    ? () {
+                        unawaited(_load(target: _page - 1));
+                      }
+                    : null,
+                child: const Text('上一页'),
+              ),
+              Padding(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                child: Text('第 $_page / $_pages 页 · 共 $_total 条'),
+              ),
+              TextButton(
+                onPressed: !_loading && _page < _pages
+                    ? () {
+                        unawaited(_load(target: _page + 1));
+                      }
+                    : null,
+                child: const Text('下一页'),
+              ),
+            ],
+          ),
+      ],
+    );
+  }
+
+  String _dateGroup(Json row) {
+    final time = DateTime.tryParse(
+      '${row['lastActivityAt'] ?? row['updatedAt'] ?? row['createdAt'] ?? ''}',
+    )?.toLocal();
+    if (time == null) return '更早';
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final date = DateTime(time.year, time.month, time.day);
+    if (date == today) return '今天';
+    if (date == today.subtract(const Duration(days: 1))) return '昨天';
+    return '更早';
+  }
 }
 
 Future<String?> textDialog(BuildContext context, String title,
@@ -300,26 +396,18 @@ class _EmployeeTabsState extends State<EmployeeTabs> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Padding(
-            padding: const EdgeInsets.fromLTRB(24, 20, 24, 12),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Semantics(
-                  header: true,
-                  child: Text(widget.title,
-                      style: Theme.of(context).textTheme.headlineSmall),
-                ),
-                const SizedBox(height: 14),
-                Wrap(spacing: 8, runSpacing: 8, children: [
-                  for (var i = 0; i < widget.labels.length; i++)
-                    ChoiceChip(
-                      label: Text(widget.labels[i]),
-                      selected: _index == i,
-                      showCheckmark: false,
-                      onSelected: (_) => setState(() => _index = i),
-                    ),
-                ]),
-              ],
+            padding: const EdgeInsets.fromLTRB(24, 12, 24, 12),
+            child: Semantics(
+              label: widget.title,
+              child: Wrap(spacing: 8, runSpacing: 8, children: [
+                for (var i = 0; i < widget.labels.length; i++)
+                  ChoiceChip(
+                    label: Text(widget.labels[i]),
+                    selected: _index == i,
+                    showCheckmark: false,
+                    onSelected: (_) => setState(() => _index = i),
+                  ),
+              ]),
             ),
           ),
           const Divider(height: 1),

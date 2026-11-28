@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:schemaplexai_desktop/app/desktop_preferences.dart';
 import 'package:schemaplexai_desktop/app/desktop_theme.dart';
 import 'package:schemaplexai_desktop/features/enterprise/enterprise_controller.dart';
@@ -48,6 +49,13 @@ class _SchemaPlexDesktopAppState extends State<SchemaPlexDesktopApp> {
             theme: _light,
             darkTheme: _dark,
             themeMode: preferences.themeMode,
+            locale: const Locale('zh', 'CN'),
+            supportedLocales: const [Locale('zh', 'CN')],
+            localizationsDelegates: const [
+              GlobalMaterialLocalizations.delegate,
+              GlobalWidgetsLocalizations.delegate,
+              GlobalCupertinoLocalizations.delegate,
+            ],
             builder: (context, child) {
               final media = MediaQuery.of(context);
               final factor = preferences.textScale;

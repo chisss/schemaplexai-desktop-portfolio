@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 
 import '../../app/desktop_preferences.dart';
 import '../enterprise/enterprise_controller.dart';
+import '../enterprise/local_approval_mode.dart';
 import 'employee_components.dart';
 
 enum _Category {
@@ -391,6 +392,26 @@ class _EmployeeSettingsPageState extends State<EmployeeSettingsPage> {
                     key: const Key('revokeWorkspace'))),
           if (!controller.canReleaseWorkspace)
             const _Setting('目录正在使用', '运行任务或待处理的本机操作结束后可更改目录。'),
+          _Setting(
+            '批准模式',
+            [
+              localApprovalSummary(
+                LocalApprovalMode.ask,
+                directory: workspace,
+                commandIsolationAvailable: controller.supportsAutomaticShell,
+              ),
+              localApprovalSummary(
+                LocalApprovalMode.risk,
+                directory: workspace,
+                commandIsolationAvailable: controller.supportsAutomaticShell,
+              ),
+              localApprovalSummary(
+                LocalApprovalMode.full,
+                directory: workspace,
+                commandIsolationAvailable: controller.supportsAutomaticShell,
+              ),
+            ].join('\n\n'),
+          ),
         ]),
         _Block('设备连接', [
           _Setting(

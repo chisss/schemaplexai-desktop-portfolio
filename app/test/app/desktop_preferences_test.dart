@@ -16,6 +16,10 @@ void main() {
       first.setSendWithEnter(false),
       first.setShowSuggestions(false),
       first.setShowGitActions(false),
+      first.setSidebarWidth(284),
+      first.setSidebarCollapsed(true),
+      first.setProjectsExpanded(false),
+      first.setRecentExpanded(false),
       first.setThemeMode(ThemeMode.dark),
     ]);
     first.dispose();
@@ -27,6 +31,10 @@ void main() {
     expect(restored.sendWithEnter, isFalse);
     expect(restored.showSuggestions, isFalse);
     expect(restored.showGitActions, isFalse);
+    expect(restored.sidebarWidth, 284);
+    expect(restored.sidebarCollapsed, isTrue);
+    expect(restored.projectsExpanded, isFalse);
+    expect(restored.recentExpanded, isFalse);
     restored.dispose();
   });
 

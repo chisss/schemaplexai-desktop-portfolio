@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'employee_api.dart';
 import 'employee_components.dart';
 import 'employee_ontology_binding.dart';
+import 'employee_widgets.dart';
 
 class EmployeeWorkbenchPage extends StatefulWidget {
   const EmployeeWorkbenchPage(
@@ -127,8 +128,8 @@ class _EmployeeWorkbenchPageState extends State<EmployeeWorkbenchPage> {
                 title: '我的工作台',
                 search: false,
                 empty: '使用模板后，专属工作台会出现在这里。',
-                load: (page, _) async => items(await widget.api
-                    .get('/desktop/workbenches', {'page': '$page'})),
+                load: (page, _) =>
+                    widget.api.get('/desktop/workbenches', {'page': '$page'}),
                 tile: (_, row, reload) => ListTile(
                   title: Text('${row['name']}'),
                   subtitle: Text('模板版本 ${row['templateVersion']}'),
@@ -183,7 +184,22 @@ class _EmployeeWorkbenchPageState extends State<EmployeeWorkbenchPage> {
                       EmployeeMessage('${snapshot.error}',
                           retry: () => setState(() => _templates = _load())),
                     if (snapshot.hasData && visible.isEmpty)
-                      const EmployeeMessage('未找到工作台'),
+                      EmployeeEmptyState(
+                        title: _keyword.trim().isEmpty ? '暂无可选工作台' : '没有匹配工作台',
+                        description: _keyword.trim().isEmpty
+                            ? '企业尚未配置可用模板。请联系管理员确认工作台能力。'
+                            : '清除搜索或切换分类后查看全部模板。',
+                        kind: _keyword.trim().isEmpty
+                            ? EmployeeEmptyKind.notConfigured
+                            : EmployeeEmptyKind.noMatches,
+                        actionLabel: _keyword.trim().isEmpty ? null : '清除筛选',
+                        onAction: _keyword.trim().isEmpty
+                            ? null
+                            : () => setState(() {
+                                  _keyword = '';
+                                  _category = '';
+                                }),
+                      ),
                     LayoutBuilder(builder: (context, constraints) {
                       final count = ((constraints.maxWidth + 12) / 262)
                           .floor()
@@ -314,7 +330,11 @@ class _EmployeeCatalogPageState extends State<EmployeeCatalogPage> {
                   message: '待开发',
                   child: FilledButton(onPressed: null, child: Text('新建插件'))),
             ], children: const [
-              EmployeeMessage('待开发')
+              EmployeeEmptyState(
+                title: '插件目录尚未开放',
+                description: '当前版本不提供插件安装或运行。你仍可使用已授权的技能与专家完成任务。',
+                kind: EmployeeEmptyKind.unavailable,
+              )
             ]);
           }
           final skill = index == 1;
@@ -346,14 +366,14 @@ class _EmployeeCatalogPageState extends State<EmployeeCatalogPage> {
                     label: Text('新建$name'),
                   )),
             ],
-            load: (page, keyword) async => items(await widget.api.get(
+            load: (page, keyword) => widget.api.get(
               '/desktop/catalog/${skill ? 'skills' : 'experts'}',
               {
                 'page': '$page',
                 'keyword': keyword,
-                if (filter.isNotEmpty) (skill ? 'category' : 'type'): filter
+                if (filter.isNotEmpty) (skill ? 'category' : 'type'): filter,
               },
-            )),
+            ),
             tile: (_, item, __) => Card(
                 child: ListTile(
               contentPadding:

@@ -6,7 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_markdown/flutter_markdown.dart';
+import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../app/desktop_preferences.dart';
@@ -17,6 +17,8 @@ import '../enterprise/server_api.dart';
 import 'employee_api.dart';
 import 'employee_components.dart';
 import 'employee_execution_activity.dart';
+import 'employee_widgets.dart';
+import 'task_inspector.dart';
 
 const _benchmarkChatTiming =
     kDebugMode && bool.fromEnvironment('SCHEMAPLEX_DEBUG_CHAT_TIMING');
@@ -108,12 +110,12 @@ class _EmployeeChatState extends State<EmployeeChat> {
   String? _approvalExecutionId;
   final _hiddenReplies = <String>{};
   final _favorites = <String>{};
-  final _editedFiles = <String, List<String>>{};
   int _page = 1;
   Object? _error;
   String? _projectDirectory;
   bool _readingDirectory = false;
   bool _directoryReadFailed = false;
+  bool _favoritesOnly = false;
   Timer? _poll;
   (String, Stopwatch)? _benchmarkSubmission;
 
@@ -187,17 +189,14 @@ class _EmployeeChatState extends State<EmployeeChat> {
     }
     final grant = widget.controller.localWorkspaceGrant(mode);
     if (grant == null) return;
-    final shell = switch (mode) {
-      LocalApprovalMode.full when widget.controller.supportsAutomaticShell =>
-        '\n隔离运行的命令可以联网。',
-      LocalApprovalMode.full
-          when defaultTargetPlatform == TargetPlatform.macOS =>
-        '\n当前设备的命令隔离不可用，本机命令无法执行。',
-      LocalApprovalMode.full => '\n本机命令仍需逐次确认。',
-      _ => '',
-    };
-    final confirmed = await confirmAction(context, mode.label,
-        '为当前会话授权以下目录\n\n${grant.path}\n\n${mode.description}。$shell\n企业风险审批仍然生效。');
+    final confirmed = await confirmAction(
+        context,
+        mode.label,
+        localApprovalSummary(
+          mode,
+          directory: grant.path,
+          commandIsolationAvailable: widget.controller.supportsAutomaticShell,
+        ));
     if (!mounted ||
         !confirmed ||
         !widget.controller.isCurrentLocalGrant(grant)) {
@@ -249,6 +248,17 @@ class _EmployeeChatState extends State<EmployeeChat> {
         'pending_approval',
         'waiting_for_approval',
       }.contains(item['state']?.toString().toLowerCase());
+
+  String _turnId(Json turn) =>
+      turn['id']?.toString() ?? turn['executionId']?.toString() ?? '';
+
+  Future<void> _restoreHidden() async {
+    final preferences = await SharedPreferences.getInstance();
+    for (final id in _hiddenReplies.toList()) {
+      await preferences.remove('reply.hidden.$id');
+    }
+    if (mounted) setState(() => _hiddenReplies.clear());
+  }
 
   Future<void> _load({bool older = false}) async {
     final conversation = draft.conversation;
@@ -558,17 +568,17 @@ class _EmployeeChatState extends State<EmployeeChat> {
   Future<void> _choose(
       String path, String title, ValueChanged<Json> select) async {
     try {
-      final choices = items(await widget.api.get(path, {'size': '100'}));
       if (!mounted) return;
-      final selected = await showDialog<Json>(
+      final selected = await showEmployeeResourcePicker(
         context: context,
-        builder: (context) => SimpleDialog(title: Text(title), children: [
-          if (choices.isEmpty) const EmployeeMessage('没有可选项目'),
-          for (final item in choices)
-            SimpleDialogOption(
-                onPressed: () => Navigator.pop(context, item),
-                child: Text('${item['name']}')),
-        ]),
+        title: title,
+        hint: '搜索$title',
+        load: (page, query) => widget.api.get(path, {
+          'page': '$page',
+          'size': '20',
+          if (query.isNotEmpty && path != '/employee-projects')
+            'keyword': query,
+        }),
       );
       if (selected != null && mounted) setState(() => select(selected));
     } catch (error) {
@@ -617,59 +627,108 @@ class _EmployeeChatState extends State<EmployeeChat> {
                           child: _welcome(template, _canSend),
                         ),
                       )
-                    : ListView(
-                        controller: _scroll,
-                        reverse: true,
-                        padding: EdgeInsets.fromLTRB(margin, 24, margin, 10),
-                        children: [
-                          for (final turn in _turns) _message(context, turn),
-                          if (_older)
-                            Center(
-                              child: TextButton(
-                                onPressed: () => _load(older: true),
-                                child: const Text('加载更早消息'),
+                    : Builder(builder: (context) {
+                        final visible = _favoritesOnly
+                            ? _turns
+                                .where((turn) =>
+                                    _favorites.contains(_turnId(turn)))
+                                .toList()
+                            : _turns;
+                        return ListView(
+                          controller: _scroll,
+                          reverse: true,
+                          padding: EdgeInsets.fromLTRB(margin, 24, margin, 10),
+                          children: [
+                            for (final turn in visible) _message(context, turn),
+                            if (_older)
+                              Center(
+                                child: TextButton(
+                                  onPressed: () => _load(older: true),
+                                  child: const Text('加载更早消息'),
+                                ),
+                              ),
+                            if (_favoritesOnly && visible.isEmpty)
+                              const EmployeeEmptyState(
+                                title: '还没有收藏回复',
+                                description: '在回复的更多菜单中选择收藏后，可在这里集中查看。',
+                              ),
+                            Padding(
+                              padding: const EdgeInsets.only(bottom: 4),
+                              child: Wrap(
+                                spacing: 8,
+                                runSpacing: 6,
+                                children: [
+                                  ChoiceChip(
+                                    label: const Text('全部回复'),
+                                    selected: !_favoritesOnly,
+                                    showCheckmark: false,
+                                    onSelected: (_) =>
+                                        setState(() => _favoritesOnly = false),
+                                  ),
+                                  ChoiceChip(
+                                    label: Text('收藏 ${_favorites.length}'),
+                                    selected: _favoritesOnly,
+                                    showCheckmark: false,
+                                    onSelected: (_) =>
+                                        setState(() => _favoritesOnly = true),
+                                  ),
+                                  if (_hiddenReplies.isNotEmpty)
+                                    TextButton.icon(
+                                      onPressed: _restoreHidden,
+                                      icon: const Icon(
+                                          Icons.visibility_outlined,
+                                          size: 16),
+                                      label: Text(
+                                          '恢复已隐藏 ${_hiddenReplies.length}'),
+                                    ),
+                                ],
                               ),
                             ),
-                        ],
-                      ),
+                          ],
+                        );
+                      }),
               ),
             ]),
           ),
           SafeArea(
             top: false,
             minimum: EdgeInsets.fromLTRB(margin, 0, margin, short ? 8 : 16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                if (_turns.isEmpty &&
-                    preferences.showSuggestions &&
-                    prompts.isNotEmpty)
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 8),
-                    child: SingleChildScrollView(
-                      scrollDirection: Axis.horizontal,
-                      child: Row(
-                        children: [
-                          for (final prompt in prompts)
-                            Padding(
-                              padding: const EdgeInsets.only(right: 8),
-                              child: ActionChip(
-                                avatar: const Icon(Icons.north_west_rounded,
-                                    size: 15),
-                                label: Text(prompt),
-                                onPressed: () => _usePrompt(prompt),
-                              ),
-                            ),
-                        ],
+            child: Align(
+              alignment: Alignment.bottomCenter,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 820),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (_turns.isEmpty &&
+                        preferences.showSuggestions &&
+                        prompts.isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 8),
+                        child: SingleChildScrollView(
+                          scrollDirection: Axis.horizontal,
+                          child: Row(
+                            children: [
+                              for (final prompt in prompts)
+                                Padding(
+                                  padding: const EdgeInsets.only(right: 8),
+                                  child: ActionChip(
+                                    avatar: const Icon(Icons.north_west_rounded,
+                                        size: 15),
+                                    label: Text(prompt),
+                                    onPressed: () => _usePrompt(prompt),
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
                       ),
-                    ),
-                  ),
-                _composer(context,
-                    short: short,
-                    compact: constraints.maxWidth < 600,
-                    sendWithEnter: preferences.sendWithEnter),
-              ],
+                    _composer(context,
+                        short: short, sendWithEnter: preferences.sendWithEnter),
+                  ],
+                ),
+              ),
             ),
           ),
         ],
@@ -757,15 +816,13 @@ class _EmployeeChatState extends State<EmployeeChat> {
   }
 
   Widget _composer(BuildContext context,
-      {required bool short,
-      required bool compact,
-      required bool sendWithEnter}) {
+      {required bool short, required bool sendWithEnter}) {
     final theme = Theme.of(context);
     return Card(
         key: const Key('employeeComposer'),
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(18),
-          side: BorderSide(color: theme.colorScheme.outlineVariant),
+          side: BorderSide(color: theme.colorScheme.outline),
         ),
         child: Padding(
           padding: EdgeInsets.fromLTRB(12, short ? 2 : 8, 12, short ? 4 : 8),
@@ -792,7 +849,10 @@ class _EmployeeChatState extends State<EmployeeChat> {
                 ),
               ),
             ),
-            if (draft.attachments.isNotEmpty)
+            if (draft.attachments.isNotEmpty ||
+                draft.skill != null ||
+                draft.expert != null ||
+                draft.reasoningStrength != null)
               SingleChildScrollView(
                 scrollDirection: Axis.horizontal,
                 child: Row(children: [
@@ -805,6 +865,45 @@ class _EmployeeChatState extends State<EmployeeChat> {
                             ? null
                             : () =>
                                 setState(() => draft.attachments.remove(item)),
+                      ),
+                    ),
+                  if (draft.skill != null)
+                    Padding(
+                      padding: const EdgeInsets.only(right: 6),
+                      child: InputChip(
+                        avatar: const Icon(Icons.layers_outlined, size: 15),
+                        label: _toolLabel('/${draft.skill!['code']}'),
+                        onDeleted: _sending ? null : _removeSkill,
+                      ),
+                    ),
+                  if (draft.expert != null)
+                    Padding(
+                      padding: const EdgeInsets.only(right: 6),
+                      child: InputChip(
+                        avatar: const Icon(Icons.person_outline, size: 15),
+                        label: _toolLabel('${draft.expert!['name']}'),
+                        onDeleted: _sending
+                            ? null
+                            : () => setState(() {
+                                  draft.expert = null;
+                                  if (draft.type == 'expert') {
+                                    draft.type = 'general';
+                                  }
+                                }),
+                      ),
+                    ),
+                  if (draft.reasoningStrength != null)
+                    Padding(
+                      padding: const EdgeInsets.only(right: 6),
+                      child: InputChip(
+                        avatar: const Icon(Icons.psychology_outlined, size: 15),
+                        label: Text(
+                          '推理 ${_reasoningLabel(draft.reasoningStrength!)}',
+                        ),
+                        onDeleted: _sending
+                            ? null
+                            : () =>
+                                setState(() => draft.reasoningStrength = null),
                       ),
                     ),
                 ]),
@@ -823,68 +922,15 @@ class _EmployeeChatState extends State<EmployeeChat> {
                       PopupMenuItem(value: _upload, child: const Text('文件')),
                       PopupMenuItem(
                           value: () => _upload(image: true),
-                          child: const Text('图片')),
-                      PopupMenuItem(
-                          value: _chooseProject,
-                          enabled: _canChooseProject,
-                          child: const Text('项目')),
+                          child: const Text('图片附件')),
                     ],
                   ),
-                  if (compact)
-                    PopupMenuButton<VoidCallback>(
-                      tooltip: '任务工具',
-                      icon: const Icon(Icons.tune_outlined, size: 19),
-                      onSelected: (action) => action(),
-                      itemBuilder: (_) => [
-                        PopupMenuItem(
-                            value: _chooseProject,
-                            enabled: _canChooseProject,
-                            child: Text(
-                                draft.project?['name']?.toString() ?? '关联项目')),
-                        PopupMenuItem(
-                            value: _chooseSkill,
-                            enabled: !_sending,
-                            child: Text(
-                                draft.skill?['name']?.toString() ?? '选择技能')),
-                        if (draft.skill != null)
-                          PopupMenuItem(
-                              value: _removeSkill,
-                              enabled: !_sending,
-                              child: const Text('移除技能')),
-                        PopupMenuItem(
-                            value: _chooseExpert,
-                            enabled: _canChooseExpert,
-                            child: Text(
-                                draft.expert?['name']?.toString() ?? '选择专家')),
-                      ],
-                    )
-                  else ...[
-                    TextButton.icon(
-                      onPressed: _canChooseProject ? _chooseProject : null,
-                      icon: const Icon(Icons.folder_outlined, size: 18),
-                      label: _toolLabel(
-                          draft.project?['name']?.toString() ?? '项目'),
-                    ),
-                    TextButton.icon(
-                      onPressed: _sending ? null : _chooseSkill,
-                      icon: const Icon(Icons.layers_outlined, size: 18),
-                      label: _toolLabel(draft.skill == null
-                          ? '/ 技能'
-                          : '/${draft.skill!['code']}'),
-                    ),
-                    if (draft.skill != null)
-                      IconButton(
-                        tooltip: '移除技能',
-                        onPressed: _sending ? null : _removeSkill,
-                        icon: const Icon(Icons.close, size: 16),
-                      ),
-                    TextButton.icon(
-                      onPressed: _canChooseExpert ? _chooseExpert : null,
-                      icon: const Icon(Icons.person_outline, size: 18),
-                      label:
-                          _toolLabel(draft.expert?['name']?.toString() ?? '专家'),
-                    ),
-                  ],
+                  TextButton.icon(
+                    onPressed: _canChooseProject ? _chooseProject : null,
+                    icon: const Icon(Icons.folder_outlined, size: 18),
+                    label:
+                        _toolLabel(draft.project?['name']?.toString() ?? '项目'),
+                  ),
                   FilterChip(
                     avatar: const Icon(Icons.folder_open_outlined, size: 16),
                     label: _toolLabel(_workspaceLabel),
@@ -897,64 +943,78 @@ class _EmployeeChatState extends State<EmployeeChat> {
                             ? null
                             : _toggleLocal,
                   ),
-                  PopupMenuButton<LocalApprovalMode>(
-                    tooltip: '权限',
-                    enabled: !_sending && !_turns.any(_running),
-                    onSelected: (mode) async {
-                      if (!draft.local || !_localReady) {
-                        await _toggleLocal(true);
-                      }
-                      if (mounted) await _chooseLocalApproval(mode);
-                    },
-                    itemBuilder: (_) => [
-                      for (final mode in LocalApprovalMode.values)
-                        CheckedPopupMenuItem(
-                          value: mode,
-                          checked: mode == _localApprovalMode,
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(mode.label),
-                              Text(mode.description,
-                                  style: theme.textTheme.bodySmall),
-                            ],
+                  if (draft.local)
+                    PopupMenuButton<LocalApprovalMode>(
+                      tooltip: '本机权限',
+                      enabled: !_sending && !_turns.any(_running),
+                      onSelected: (mode) async {
+                        if (!_localReady) await _toggleLocal(true);
+                        if (mounted) await _chooseLocalApproval(mode);
+                      },
+                      itemBuilder: (_) => [
+                        for (final mode in LocalApprovalMode.values)
+                          CheckedPopupMenuItem(
+                            value: mode,
+                            checked: mode == _localApprovalMode,
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(mode.label),
+                                Text(mode.description,
+                                    style: theme.textTheme.bodySmall),
+                              ],
+                            ),
                           ),
-                        ),
-                    ],
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 8, vertical: 8),
-                      child: Row(children: [
-                        const Icon(Icons.shield_outlined, size: 16),
-                        const SizedBox(width: 4),
-                        Text(draft.local ? _localApprovalMode.label : '权限'),
-                        const Icon(Icons.arrow_drop_down, size: 16),
-                      ]),
+                      ],
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 8, vertical: 8),
+                        child: Row(children: [
+                          const Icon(Icons.shield_outlined, size: 16),
+                          const SizedBox(width: 4),
+                          Text(_localApprovalMode.label),
+                          const Icon(Icons.arrow_drop_down, size: 16),
+                        ]),
+                      ),
                     ),
-                  ),
-                  PopupMenuButton<String>(
-                    tooltip: '推理强度',
-                    icon: const Icon(Icons.psychology_outlined, size: 19),
-                    onSelected: (value) => setState(() => draft
-                        .reasoningStrength = value == 'default' ? null : value),
+                  PopupMenuButton<VoidCallback>(
+                    tooltip: '任务工具',
+                    icon: const Icon(Icons.tune_outlined, size: 19),
+                    onSelected: (action) => action(),
                     itemBuilder: (_) => [
+                      PopupMenuItem(
+                        value: _chooseSkill,
+                        enabled: !_sending,
+                        child: Text(draft.skill == null
+                            ? '选择技能'
+                            : '更换技能 /${draft.skill!['code']}'),
+                      ),
+                      PopupMenuItem(
+                        value: _chooseExpert,
+                        enabled: _canChooseExpert,
+                        child:
+                            Text(draft.expert?['name']?.toString() ?? '选择专家'),
+                      ),
+                      const PopupMenuDivider(),
                       for (final option in const {
-                        'default': '模型默认',
-                        'low': '低',
-                        'medium': '中',
-                        'high': '高'
+                        'default': '推理强度 · 模型默认',
+                        'low': '推理强度 · 低',
+                        'medium': '推理强度 · 中',
+                        'high': '推理强度 · 高',
                       }.entries)
-                        CheckedPopupMenuItem(
-                            value: option.key,
-                            checked: option.key ==
-                                (draft.reasoningStrength ?? 'default'),
-                            child: Text(option.value)),
+                        PopupMenuItem(
+                          value: () => setState(() => draft.reasoningStrength =
+                              option.key == 'default' ? null : option.key),
+                          child: Text(option.value),
+                        ),
+                      const PopupMenuDivider(),
+                      PopupMenuItem(
+                        value: _generateImage,
+                        enabled: !_sending,
+                        child: const Text('图片任务'),
+                      ),
                     ],
                   ),
-                  IconButton(
-                      tooltip: '生图',
-                      onPressed: _sending ? null : _generateImage,
-                      icon: const Icon(Icons.image_outlined, size: 19)),
                 ]),
               )),
               const SizedBox(width: 8),
@@ -980,6 +1040,13 @@ class _EmployeeChatState extends State<EmployeeChat> {
         constraints: const BoxConstraints(maxWidth: 150),
         child: Text(text, maxLines: 1, overflow: TextOverflow.ellipsis),
       );
+
+  String _reasoningLabel(String value) => switch (value) {
+        'low' => '低',
+        'medium' => '中',
+        'high' => '高',
+        _ => value,
+      };
 
   bool get _canChooseProject => !_sending && draft.conversation == null;
   bool get _canChooseExpert => _canChooseProject && draft.type != 'workbench';
@@ -1007,69 +1074,21 @@ class _EmployeeChatState extends State<EmployeeChat> {
 
   Future<void> _chooseCatalog({required bool expert}) async {
     try {
-      final choices = items(await widget.api.get(
-          '/desktop/catalog/${expert ? 'experts' : 'skills'}',
-          {'size': '100'}));
       if (!mounted) return;
-      final selected = await showDialog<Json>(
-          context: context,
-          builder: (context) => AlertDialog(
-                title: Text(expert ? '专家' : '/ 技能'),
-                content: SizedBox(
-                  width: 640,
-                  height: 360,
-                  child: choices.isEmpty
-                      ? const Center(child: Text('没有可选项目'))
-                      : GridView.builder(
-                          gridDelegate:
-                              SliverGridDelegateWithFixedCrossAxisCount(
-                                  crossAxisCount: expert &&
-                                          MediaQuery.sizeOf(context).width > 650
-                                      ? 2
-                                      : 1,
-                                  mainAxisExtent: expert ? 114 : 76,
-                                  crossAxisSpacing: 8,
-                                  mainAxisSpacing: 8),
-                          itemCount: choices.length,
-                          itemBuilder: (context, index) {
-                            final item = choices[index];
-                            return OutlinedButton(
-                              style: OutlinedButton.styleFrom(
-                                  alignment: Alignment.centerLeft),
-                              onPressed: item['canUse'] == true
-                                  ? () => Navigator.pop(context, item)
-                                  : null,
-                              child: Column(
-                                  mainAxisSize: MainAxisSize.min,
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(
-                                        expert
-                                            ? '${item['name']}'
-                                            : '/${item['code']}',
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis),
-                                    if (item['description']
-                                            ?.toString()
-                                            .isNotEmpty ==
-                                        true)
-                                      Text('${item['description']}',
-                                          maxLines: expert ? 3 : 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: Theme.of(context)
-                                              .textTheme
-                                              .bodySmall),
-                                  ]),
-                            );
-                          },
-                        ),
-                ),
-                actions: [
-                  TextButton(
-                      onPressed: () => Navigator.pop(context),
-                      child: const Text('关闭'))
-                ],
-              ));
+      final selected = await showEmployeeResourcePicker(
+        context: context,
+        title: expert ? '选择专家' : '选择技能',
+        hint: expert ? '搜索专家' : '搜索技能代码或名称',
+        requireCapability: true,
+        load: (page, query) => widget.api.get(
+          '/desktop/catalog/${expert ? 'experts' : 'skills'}',
+          {
+            'page': '$page',
+            'size': '20',
+            if (query.isNotEmpty) 'keyword': query,
+          },
+        ),
+      );
       if (!mounted || selected == null) return;
       setState(() {
         if (expert) {
@@ -1115,38 +1134,12 @@ class _EmployeeChatState extends State<EmployeeChat> {
                 ],
               ));
       if (request == null || !mounted) return;
-      setState(() => _sending = true);
-      final result = await widget.api
-          .post('/chat/images/generations', {'prompt': request});
-      if (!mounted) return;
-      final urls = (result['imageUrls'] as List? ?? []).whereType<String>();
-      await showDialog<void>(
-          context: context,
-          builder: (context) => AlertDialog(
-                title: const Text('生成图片'),
-                content: SizedBox(
-                    width: 600,
-                    child: SingleChildScrollView(
-                        child: Column(children: [
-                      for (final url in urls)
-                        if (Uri.tryParse(url)?.data case final data?)
-                          Image.memory(data.contentAsBytes())
-                        else
-                          Image.network(url,
-                              errorBuilder: (_, error, stack) =>
-                                  SelectableText(url)),
-                      if (urls.isEmpty) const Text('模型没有返回图片'),
-                    ]))),
-                actions: [
-                  TextButton(
-                      onPressed: () => Navigator.pop(context),
-                      child: const Text('关闭'))
-                ],
-              ));
+      // 图片请求与普通任务走同一会话、执行、审批和产物链。
+      _usePrompt('请生成图片并保存为企业工作产物：${request.trim()}');
+      await _send();
     } catch (error) {
       if (mounted) reportError(context, error);
     } finally {
-      if (mounted) setState(() => _sending = false);
       WidgetsBinding.instance.addPostFrameCallback((_) => prompt.dispose());
     }
   }
@@ -1192,15 +1185,6 @@ class _EmployeeChatState extends State<EmployeeChat> {
                         heading: completed && seconds != null
                             ? '用时 ${seconds ~/ 60}分${seconds % 60}秒'
                             : null,
-                        onEditedFiles: completed
-                            ? (files) {
-                                if (mounted &&
-                                    !listEquals(
-                                        _editedFiles[id] ?? const [], files)) {
-                                  setState(() => _editedFiles[id] = files);
-                                }
-                              }
-                            : null,
                         onStateChanged: _load,
                       ),
                     if (turn['state'] == 'completed_with_fallback')
@@ -1211,23 +1195,34 @@ class _EmployeeChatState extends State<EmployeeChat> {
                       const SizedBox(height: 12),
                       MarkdownBody(data: output, selectable: true),
                       ArtifactSection(
-                          controller: widget.controller, output: output),
-                      if (_editedFiles[id]?.isNotEmpty == true)
-                        ExpansionTile(
-                          leading: const Icon(Icons.difference_outlined),
-                          title: Text('文件变更 · ${_editedFiles[id]!.length}'),
-                          children: [
-                            for (final path in _editedFiles[id]!)
-                              ListTile(
-                                  dense: true, title: SelectableText(path)),
-                          ],
-                        ),
+                        controller: widget.controller,
+                        output: output,
+                        sourceExecutionId: execution,
+                        onOpen: execution != null && agentId != null
+                            ? (reference) => unawaited(
+                                  showEmployeeTaskInspector(
+                                    context,
+                                    api: widget.api,
+                                    controller: widget.controller,
+                                    agentId: agentId,
+                                    executionId: execution,
+                                    active: _running(turn),
+                                    state: '${turn['state'] ?? 'unknown'}',
+                                    output: output,
+                                    initialTab: 2,
+                                    initialArtifact: reference,
+                                    onTools: widget.onTools,
+                                    onStateChanged: _load,
+                                  ),
+                                )
+                            : null,
+                      ),
                       if (completed)
                         Row(children: [
                           IconButton(
                               tooltip: '复制回复',
-                              onPressed: () => Clipboard.setData(
-                                  ClipboardData(text: output)),
+                              onPressed: () =>
+                                  unawaited(copyEmployeeText(context, output)),
                               icon: const Icon(Icons.copy_outlined, size: 17)),
                           PopupMenuButton<String>(
                               tooltip: '更多回复操作',
@@ -1316,109 +1311,25 @@ class _EmployeeChatState extends State<EmployeeChat> {
     }
   }
 
-  Future<void> _execution(BuildContext context, String id,
-      {String? childAgentId}) async {
-    final agentId = childAgentId ?? draft.conversation?['agentId']?.toString();
+  Future<void> _execution(BuildContext context, String id) async {
+    final agentId = draft.conversation?['agentId']?.toString();
     if (agentId == null) return;
-    try {
-      final base =
-          '/agents/${Uri.encodeComponent(agentId)}/executions/${Uri.encodeComponent(id)}';
-      final detail = object(await widget.api.get(base));
-      final children = items(detail['childExecutions']);
-      final approval = object(detail['pendingApproval']);
-      final approvalId = approval['approvalId'] as String?;
-      final allowed =
-          (approval['allowedDecisions'] as List?)?.whereType<String>() ?? [];
-      if (!context.mounted) return;
-      final action = await showDialog<String>(
-          context: context,
-          builder: (context) => AlertDialog(
-                title: const Text('执行详情'),
-                content: SizedBox(
-                    width: 560,
-                    child: SingleChildScrollView(
-                        child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text('状态 ${detail['status']}'),
-                        EmployeeExecutionActivity(
-                            api: widget.api,
-                            agentId: agentId,
-                            executionId: id,
-                            active: _running({'state': detail['status']}),
-                            state: '${detail['status']}',
-                            initiallyExpanded: true,
-                            onStateChanged: _load),
-                        for (final child in children)
-                          ListTile(
-                            leading: const Icon(Icons.smart_toy_outlined),
-                            title: Text(
-                                '${child['teamMemberRoleName'] ?? '子 Agent'}'),
-                            subtitle: Text('${child['status']}'),
-                            trailing: const Icon(Icons.chevron_right),
-                            onTap: () => _execution(
-                                context, '${child['executionId']}',
-                                childAgentId:
-                                    child['agentId']?.toString() ?? agentId),
-                          ),
-                        if (approvalId != null) ...[
-                          const SizedBox(height: 16),
-                          Text('企业策略审批',
-                              style: Theme.of(context).textTheme.titleMedium),
-                          Text(
-                              '工具：${approval['toolCode']} · 风险：${approval['riskLevel'] ?? '待确认'}'),
-                          SelectableText(const JsonEncoder.withIndent('  ')
-                              .convert(approval['arguments'])),
-                          const SizedBox(height: 16),
-                        ],
-                      ],
-                    ))),
-                actions: [
-                  TextButton(
-                      onPressed: () => Navigator.pop(context, 'tools'),
-                      child: const Text('本机操作')),
-                  if (_running({'state': detail['status']}))
-                    TextButton(
-                        onPressed: () => Navigator.pop(context, 'stop'),
-                        child: const Text('停止任务')),
-                  if (approvalId != null && allowed.contains('deny'))
-                    OutlinedButton(
-                        onPressed: () => Navigator.pop(context, 'deny'),
-                        child: const Text('拒绝此调用')),
-                  if (approvalId != null && allowed.contains('approve'))
-                    FilledButton(
-                        onPressed: () => Navigator.pop(context, 'approve'),
-                        child: const Text('批准此调用')),
-                  TextButton(
-                      onPressed: () => Navigator.pop(context),
-                      child: const Text('关闭')),
-                ],
-              ));
-      if (action == 'tools') widget.onTools();
-      if (approvalId != null &&
-          allowed.contains(action) &&
-          (action == 'approve' || action == 'deny') &&
-          context.mounted &&
-          !_submittingApproval) {
-        setState(() => _submittingApproval = true);
-        try {
-          await widget.api.session.submitExecutionInput(agentId, id,
-              approvalId: approvalId, approved: action == 'approve');
-          await _load();
-          unawaited(widget.controller.refresh());
-        } finally {
-          if (mounted) setState(() => _submittingApproval = false);
-        }
-      }
-      if (action == 'stop' &&
-          context.mounted &&
-          await confirmAction(context, '停止任务', '停止当前执行，已生成的内容会保留。')) {
-        await widget.api.post('$base/stop');
-        await _load();
-      }
-    } catch (error) {
-      if (context.mounted) reportError(context, error);
-    }
+    final turn = _turns
+        .where((item) => item['executionId']?.toString() == id)
+        .firstOrNull;
+    if (!context.mounted) return;
+    await showEmployeeTaskInspector(
+      context,
+      api: widget.api,
+      controller: widget.controller,
+      agentId: agentId,
+      executionId: id,
+      active: turn == null ? false : _running(turn),
+      state: '${turn?['state'] ?? 'unknown'}',
+      output: turn?['output']?.toString(),
+      onTools: widget.onTools,
+      onStateChanged: _load,
+    );
   }
 }
 

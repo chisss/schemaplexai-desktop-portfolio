@@ -1,13 +1,14 @@
 import 'dart:math' as math;
+import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
-import 'package:flutter/services.dart';
 
 import 'employee_api.dart';
 import 'employee_components.dart';
+import 'employee_widgets.dart';
 
 const _explorationQueryPath = 'NL2SQL';
 
@@ -23,6 +24,14 @@ String _columnLabel(Json column) {
   return label is String && label.trim().isNotEmpty
       ? label
       : '${column['key']}';
+}
+
+String _compactNumber(double value) {
+  if (value.isNaN || value.isInfinite) return '—';
+  if (value == value.roundToDouble()) return value.toInt().toString();
+  if (value.abs() >= 1000) return value.toStringAsFixed(0);
+  if (value.abs() >= 10) return value.toStringAsFixed(1);
+  return value.toStringAsFixed(2);
 }
 
 String? _timeRange(Json range) {
@@ -45,12 +54,14 @@ class EmployeeDataPage extends StatefulWidget {
       this.conversation,
       this.onConversationCreated,
       this.onActivity,
-      this.onOpenOntology});
+      this.onOpenOntology,
+      this.capabilityNotice});
   final EmployeeApi api;
   final Json? conversation;
   final ValueChanged<Json>? onConversationCreated;
   final VoidCallback? onActivity;
   final VoidCallback? onOpenOntology;
+  final String? capabilityNotice;
   @override
   State<EmployeeDataPage> createState() => _EmployeeDataPageState();
 }
@@ -413,10 +424,11 @@ class _EmployeeDataPageState extends State<EmployeeDataPage> {
               for (final row in visible)
                 DataRow(cells: [
                   for (final key in keys)
-                    DataCell(Text('${row[key] ?? '—'}'), onTap: () {
-                      Clipboard.setData(
-                          ClipboardData(text: '${row[key] ?? ''}'));
-                    }),
+                    DataCell(
+                      Text('${row[key] ?? '—'}'),
+                      onTap: () =>
+                          copyEmployeeText(context, '${row[key] ?? ''}'),
+                    ),
                 ])
             ],
           )),
@@ -603,6 +615,8 @@ class _EmployeeDataPageState extends State<EmployeeDataPage> {
                   if (_loadingHistory) const LinearProgressIndicator(),
                   if (_error case final error?)
                     EmployeeMessage(error, retry: _loadHistory),
+                  if (widget.capabilityNotice case final notice?)
+                    EmployeeMessage(notice),
                   if (_hasOlder && !_loadingHistory)
                     TextButton(
                         onPressed: _busy ? null : _loadHistory,
@@ -817,10 +831,16 @@ class _QueryProgress extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => live
-      ? Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          for (final message in messages)
-            Semantics(liveRegion: true, child: Text(message)),
-        ])
+      ? Semantics(
+          liveRegion: true,
+          label: messages.isEmpty ? null : '查询进度：${messages.last}',
+          child: ExcludeSemantics(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [for (final message in messages) Text(message)],
+            ),
+          ),
+        )
       : ExpansionTile(
           title: const Text('查询过程'),
           children: [
@@ -940,17 +960,21 @@ class _DataChart extends StatelessWidget {
     final rows = items(result['rows']);
     String? metric;
     String? metricLabel;
+    Json? metricColumn;
     for (final column in columns.where((row) => row['role'] == 'metric')) {
       final key = '${column['key']}';
       if (rows.any((row) => row[key] is num)) {
         metric = key;
         metricLabel = _columnLabel(column);
+        metricColumn = column;
         break;
       }
     }
-    final dimension = columns
-        .where((column) => column['role'] == 'dimension')
-        .firstOrNull?['key'];
+    final dimensionColumn =
+        columns.where((column) => column['role'] == 'dimension').firstOrNull;
+    final dimension = dimensionColumn?['key'];
+    final unit = '${metricColumn?['unit'] ?? ''}'.trim();
+    final unitSuffix = unit.isEmpty ? '' : ' $unit';
     final maximum = rows.fold<double>(
         1,
         (value, row) =>
@@ -958,8 +982,23 @@ class _DataChart extends StatelessWidget {
     final trend = dimension != null &&
         rows.isNotEmpty &&
         DateTime.tryParse('${rows.first[dimension]}') != null;
-    final observations =
-        rows.where((row) => row[metric] is num).take(20).toList();
+    final allObservations =
+        rows.where((row) => row[metric] is num).toList(growable: false);
+    if (trend && dimension != null) {
+      allObservations.sort((left, right) {
+        final leftTime = DateTime.tryParse('${left[dimension]}');
+        final rightTime = DateTime.tryParse('${right[dimension]}');
+        if (leftTime == null || rightTime == null) return 0;
+        return leftTime.compareTo(rightTime);
+      });
+    }
+    final observations = allObservations.take(20).toList(growable: false);
+    final numericValues =
+        observations.map((row) => (row[metric] as num).toDouble()).toList();
+    final minimum =
+        numericValues.isEmpty ? 0.0 : numericValues.reduce(math.min);
+    final maximumValue =
+        numericValues.isEmpty ? 0.0 : numericValues.reduce(math.max);
     return ColoredBox(
         color: colors.surface,
         child: Padding(
@@ -977,15 +1016,66 @@ class _DataChart extends StatelessWidget {
                   style: Theme.of(context).textTheme.headlineMedium)
             else ...[
               Text('$metricLabel · 前 ${observations.length} 个有效值'),
+              if (unit.isNotEmpty || observations.isNotEmpty)
+                Text(
+                  [
+                    if (unit.isNotEmpty) '单位 $unit',
+                    if (observations.isNotEmpty)
+                      '范围 ${_compactNumber(minimum)}$unitSuffix 至 ${_compactNumber(maximumValue)}$unitSuffix',
+                  ].join(' · '),
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                        color: Theme.of(context).colorScheme.onSurfaceVariant,
+                      ),
+                ),
               if (trend)
-                SizedBox(
-                    height: 160,
-                    child: CustomPaint(
-                        painter: _Trend(
-                            observations
-                                .map((row) => (row[metric] as num).toDouble())
-                                .toList(),
-                            colors.primary))),
+                Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      SizedBox(
+                        width: 58,
+                        height: 150,
+                        child: Column(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          crossAxisAlignment: CrossAxisAlignment.end,
+                          children: [
+                            Text('${_compactNumber(maximumValue)}$unitSuffix',
+                                style: Theme.of(context).textTheme.bodySmall),
+                            Text('${_compactNumber(minimum)}$unitSuffix',
+                                style: Theme.of(context).textTheme.bodySmall),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Column(
+                          children: [
+                            SizedBox(
+                              height: 132,
+                              child: CustomPaint(
+                                painter: _Trend(numericValues, colors.primary),
+                              ),
+                            ),
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
+                                Text(
+                                  '${observations.first[dimension]}',
+                                  style: Theme.of(context).textTheme.bodySmall,
+                                ),
+                                Text(
+                                  '${observations.last[dimension]}',
+                                  style: Theme.of(context).textTheme.bodySmall,
+                                ),
+                              ],
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
               for (final (i, row) in observations.indexed)
                 Padding(
                     padding: const EdgeInsets.symmetric(vertical: 3),
@@ -1011,8 +1101,19 @@ class _DataChart extends StatelessWidget {
                       else
                         const Spacer(),
                       const SizedBox(width: 8),
-                      Text('${row[metric]}'),
+                      Text('${row[metric]}$unitSuffix'),
                     ])),
+              if (allObservations.length > observations.length)
+                Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: Text(
+                    '图表只展示前 ${observations.length} 个有效值；完整数据请查看表格或导出当前快照。',
+                    style: Theme.of(context)
+                        .textTheme
+                        .bodySmall
+                        ?.copyWith(color: colors.onSurfaceVariant),
+                  ),
+                ),
             ],
           ]),
         ));

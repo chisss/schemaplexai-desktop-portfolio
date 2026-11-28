@@ -12,9 +12,11 @@ class LocalOperationsView extends StatelessWidget {
   @override
   Widget build(BuildContext context) =>
       ListView(padding: const EdgeInsets.all(24), children: [
-        Text('每一次操作，由你确认', style: Theme.of(context).textTheme.titleLarge),
+        Text('本机操作与结果', style: Theme.of(context).textTheme.titleLarge),
         const SizedBox(height: 8),
-        Text('查看具体文件、变更或命令后再批准。结果将回传企业工作空间。',
+        Text(
+            '这里列出当前设备的待确认请求和本次会话执行结果。'
+            '实际自动范围由会话中的批准模式决定，企业风险审批仍然生效。',
             style: Theme.of(context).textTheme.bodyMedium),
         if (controller.employeeWorkspace && controller.localError != null) ...[
           const SizedBox(height: 12),
@@ -128,7 +130,17 @@ class DeviceView extends StatelessWidget {
                 Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
               SelectableText(controller.workspacePath ?? '尚未授权本机工作目录'),
               const SizedBox(height: 12),
-              const Text('云端任务无需本地目录。授权后，文件读取、修改与命令运行仍需逐次确认。'),
+              const Text('目录授权本身不等于工具批准。请在每次任务的输入区选择批准模式：'),
+              const SizedBox(height: 6),
+              const Text('• 请求批准：每次读取、写入或执行命令前确认。'),
+              const Text('• 帮我批准：仅目录、元数据和文件名搜索自动处理。'),
+              Text(
+                controller.supportsAutomaticShell
+                    ? '• 完全访问权限：授权目录内文件操作自动处理，命令仅在系统隔离可用时自动执行。'
+                    : '• 完全访问权限：授权目录内文件操作自动处理，命令仍需逐次确认。',
+              ),
+              const SizedBox(height: 6),
+              const Text('授权仅对当前会话有效，可随时撤销；企业风险审批与 Server 鉴权仍然生效。'),
               const SizedBox(height: 20),
               Wrap(spacing: 12, runSpacing: 8, children: [
                 OutlinedButton.icon(

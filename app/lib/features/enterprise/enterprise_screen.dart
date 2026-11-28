@@ -11,6 +11,7 @@ import 'widgets/task_views.dart';
 import 'widgets/task_composer.dart';
 import 'widgets/device_views.dart';
 import '../employee/employee_workspace.dart';
+import 'local_approval_mode.dart';
 
 class EnterpriseScreen extends StatefulWidget {
   const EnterpriseScreen(
@@ -291,7 +292,10 @@ class _EnterpriseScreenState extends State<EnterpriseScreen> {
                       const SizedBox(height: 8),
                       Text('账号：${_controller.session?.displayName ?? ''}'),
                       const SizedBox(height: 20),
-                      const Text('仅授权任务需要的目录。Agent 读取内容或执行操作前，仍会请求你的确认。'),
+                      Text(localApprovalSummary(
+                        LocalApprovalMode.ask,
+                        directory: _controller.workspacePath,
+                      )),
                       const SizedBox(height: 16),
                       TextField(
                           controller: _directory,

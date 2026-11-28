@@ -55,8 +55,8 @@ void main() {
     final fixture = await mountChat(tester, const Size(1220, 800));
     final before = tester.getRect(composer);
     expect(before.bottom, closeTo(784, 1));
-    expect(before.left, closeTo(24, 1));
-    expect(before.right, closeTo(1196, 1));
+    expect(before.width, lessThanOrEqualTo(820));
+    expect(before.center.dx, closeTo(610, 1));
 
     final suggestion = find.widgetWithText(ActionChip, '整理工作计划');
     final suggestionRect = tester.getRect(suggestion);

@@ -12,6 +12,10 @@ class DesktopPreferences extends ChangeNotifier {
     'sendWithEnter': true,
     'showSuggestions': true,
     'showGitActions': true,
+    'sidebarWidth': 258.0,
+    'sidebarCollapsed': false,
+    'projectsExpanded': true,
+    'recentExpanded': true,
   };
 
   final _values = Map<String, Object>.of(_defaults);
@@ -32,6 +36,10 @@ class DesktopPreferences extends ChangeNotifier {
   bool get sendWithEnter => _values['sendWithEnter'] as bool;
   bool get showSuggestions => _values['showSuggestions'] as bool;
   bool get showGitActions => _values['showGitActions'] as bool;
+  double get sidebarWidth => _values['sidebarWidth'] as double;
+  bool get sidebarCollapsed => _values['sidebarCollapsed'] as bool;
+  bool get projectsExpanded => _values['projectsExpanded'] as bool;
+  bool get recentExpanded => _values['recentExpanded'] as bool;
 
   Future<void> _restore() async {
     try {
@@ -42,7 +50,11 @@ class DesktopPreferences extends ChangeNotifier {
             saved is String && entry.key == 'themeMode' ||
             saved is double &&
                 entry.key == 'textScale' &&
-                textScales.contains(saved)) {
+                textScales.contains(saved) ||
+            saved is double &&
+                entry.key == 'sidebarWidth' &&
+                saved >= 240 &&
+                saved <= 320) {
           _values[entry.key] = saved!;
         }
       }
@@ -65,6 +77,18 @@ class DesktopPreferences extends ChangeNotifier {
   Future<void> setSendWithEnter(bool value) => _set('sendWithEnter', value);
   Future<void> setShowSuggestions(bool value) => _set('showSuggestions', value);
   Future<void> setShowGitActions(bool value) => _set('showGitActions', value);
+  Future<void> setSidebarWidth(double value) {
+    if (!value.isFinite || value < 240 || value > 320) {
+      throw ArgumentError.value(value, 'value', '侧栏宽度必须在 240 到 320 之间。');
+    }
+    return _set('sidebarWidth', value);
+  }
+
+  Future<void> setSidebarCollapsed(bool value) =>
+      _set('sidebarCollapsed', value);
+  Future<void> setProjectsExpanded(bool value) =>
+      _set('projectsExpanded', value);
+  Future<void> setRecentExpanded(bool value) => _set('recentExpanded', value);
 
   Future<void> _set(String key, Object value) {
     // 等待恢复并按交互顺序写入，最后一次选择在重新启动后仍然生效。
