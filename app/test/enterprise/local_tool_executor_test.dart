@@ -420,8 +420,13 @@ printf '%s' '${'Y' * 8001}' >&2
     final request = call('sys.bash', {
       'command': Platform.isWindows ? 'Write-Output hello' : 'pwd; printf hello'
     });
-    expect(await executor.preview(request),
-        contains(Platform.isMacOS ? 'macOS 系统沙箱' : '工作目录之外'));
+    expect(
+        await executor.preview(request),
+        contains(Platform.isMacOS
+            ? 'macOS Seatbelt'
+            : Platform.isWindows
+                ? 'MXC ProcessContainer'
+                : '没有受支持的桌面 OS 沙箱'));
     final result = await executor.execute(request, approved: true);
     expect(result.success, isTrue, reason: result.error);
     final output = jsonDecode(result.output) as Map;
@@ -445,6 +450,68 @@ printf '%s' '${'Y' * 8001}' >&2
     executor.cancelAll();
     await expectLater(executor.preview(call('sys.read', {'path': 'x'})),
         throwsA(isA<FileSystemException>()));
+  });
+
+  test('normal shell exit also reaps background descendants', () async {
+    if (Platform.isWindows) return;
+    final request = call('sys.bash', {
+      'command': r'''sleep 20 &
+child=$!
+printf '%s' "$child" > background.pid
+printf 'finished'
+exit 0
+'''
+    });
+    await executor.preview(request);
+    final result = await executor.execute(request, approved: true);
+    expect(result.success, isTrue, reason: result.error);
+    expect((jsonDecode(result.output) as Map)['stdout'], 'finished');
+
+    final child =
+        int.parse(await File('${root.path}/background.pid').readAsString());
+    await Future<void>.delayed(const Duration(milliseconds: 400));
+    final probe = await Process.run('/bin/kill', ['-0', '$child']);
+    expect(probe.exitCode, isNot(0), reason: '后台子进程 $child 在 Shell 正常退出后仍存活');
+  });
+
+  test('normal shell exit reaps reparented grandchildren', () async {
+    if (Platform.isWindows) return;
+    final request = call('sys.bash', {
+      'command': r'''sh -c 'sleep 20 & echo $! > reparented.pid; exit 0' &
+wait
+printf 'finished'
+'''
+    });
+    await executor.preview(request);
+    final result = await executor.execute(request, approved: true);
+    expect(result.success, isTrue, reason: result.error);
+
+    final child =
+        int.parse(await File('${root.path}/reparented.pid').readAsString());
+    await Future<void>.delayed(const Duration(milliseconds: 400));
+    final probe = await Process.run('/bin/kill', ['-0', '$child']);
+    expect(probe.exitCode, isNot(0), reason: '重父化孙进程 $child 在 Shell 正常退出后仍存活');
+  });
+
+  test('timeout reaps children forked during termination', () async {
+    if (Platform.isWindows) return;
+    executor = LocalToolExecutor(root,
+        commandTimeout: const Duration(milliseconds: 300));
+    final request = call('sys.bash', {
+      'command': r'''trap 'sleep 20 & echo $! > late.pid' TERM
+printf ready
+while :; do sleep 1; done
+'''
+    });
+    await executor.preview(request);
+    final result = await executor.execute(request, approved: true);
+    expect(result.success, isFalse);
+    expect(result.error, contains('超时'));
+
+    await Future<void>.delayed(const Duration(milliseconds: 700));
+    final child = int.parse(await File('${root.path}/late.pid').readAsString());
+    final probe = await Process.run('/bin/kill', ['-0', '$child']);
+    expect(probe.exitCode, isNot(0), reason: '终止期间新 fork 的进程 $child 仍存活');
   });
 
   test('automatic file operations retain path and change validation', () async {
@@ -481,7 +548,7 @@ printf '%s' '${'Y' * 8001}' >&2
       if (automatic) {
         await executor.prepareAutomatic(shell);
       } else {
-        expect(await executor.preview(shell), contains('macOS 系统沙箱'));
+        expect(await executor.preview(shell), contains('macOS Seatbelt'));
       }
       final result =
           await executor.execute(shell, approved: true, automatic: automatic);
@@ -522,7 +589,7 @@ printf '%s' '${'Y' * 8001}' >&2
     expect(autoOutput['stdout'], contains('Apache Maven'));
   });
 
-  test('automatic Git does not discover a repository above the workspace',
+  test('automatic Git cannot discover above workspace or write .git metadata',
       () async {
     if (!executor.supportsAutomaticShell) return;
     final project = await Directory('${root.path}/project').create();
@@ -537,9 +604,38 @@ printf '%s' '${'Y' * 8001}' >&2
     await executor.prepareAutomatic(shell);
     final result =
         await executor.execute(shell, approved: true, automatic: true);
-    expect(result.success, isTrue, reason: '${result.error} ${result.output}');
-    expect((jsonDecode(result.output) as Map)['stdout'].toString().trim(),
-        await project.resolveSymbolicLinks());
+    expect(result.success, isFalse, reason: result.output);
+    final output = jsonDecode(result.output) as Map;
+    expect(output['stderr'], contains('Operation not permitted'));
+    expect(Directory('${project.path}/.git').existsSync(), isFalse);
+  });
+
+  test('automatic grep cannot read or return credential file contents',
+      () async {
+    const secret = 'TOP_SECRET_CREDENTIAL';
+    for (final name in ['id_rsa', 'credentials.json', 'service.pem']) {
+      await File('${root.path}/$name').writeAsString(secret);
+      final direct = call('sys.grep', {'path': name, 'pattern': 'TOP_SECRET'});
+      await expectLater(
+          executor.preview(direct), throwsA(isA<FileSystemException>()));
+      await expectLater(executor.prepareAutomatic(direct),
+          throwsA(isA<FileSystemException>()));
+      final directResult =
+          await executor.execute(direct, approved: true, automatic: true);
+      expect(directResult.success, isFalse);
+      expect(directResult.output, isNot(contains(secret)));
+    }
+
+    await File('${root.path}/safe.txt').writeAsString('public content');
+    final search = call('sys.grep', {'path': '.', 'pattern': 'TOP_SECRET'});
+    await executor.prepareAutomatic(search);
+    final result =
+        await executor.execute(search, approved: true, automatic: true);
+    expect(result.success, isTrue, reason: result.error);
+    expect(result.output, isNot(contains(secret)));
+    expect(result.output, isNot(contains('id_rsa')));
+    expect(result.output, isNot(contains('credentials.json')));
+    expect(result.output, isNot(contains('service.pem')));
   });
 
   test('an automatic approval cannot execute a manual preparation', () async {
@@ -550,5 +646,36 @@ printf '%s' '${'Y' * 8001}' >&2
         await executor.execute(request, approved: true, automatic: true);
     expect(result.success, isFalse);
     expect(await File('${root.path}/code').exists(), isFalse);
+  });
+
+  test('writes replace file atomically without leaving temp files', () async {
+    final file = File('${root.path}/atomic.txt');
+    await file.writeAsString('before');
+    final request =
+        call('sys.write', {'path': 'atomic.txt', 'content': 'after'});
+    await executor.preview(request);
+
+    final result = await executor.execute(request, approved: true);
+
+    expect(result.success, isTrue, reason: result.error);
+    expect(await file.readAsString(), 'after');
+    final leftovers = await Directory(root.path)
+        .list()
+        .where((entry) => entry.uri.pathSegments.last.contains('.tmp-'))
+        .toList();
+    expect(leftovers, isEmpty);
+  });
+
+  test('credential files are blocked even inside the authorized workspace',
+      () async {
+    await File('${root.path}/.env').writeAsString('TOKEN=secret');
+    final read = call('sys.read', {'path': '.env'});
+    final write = call('sys.write', {'path': '.env', 'content': 'TOKEN=new'});
+
+    await expectLater(
+        executor.preview(read), throwsA(isA<FileSystemException>()));
+    await expectLater(
+        executor.preview(write), throwsA(isA<FileSystemException>()));
+    expect(await File('${root.path}/.env').readAsString(), 'TOKEN=secret');
   });
 }

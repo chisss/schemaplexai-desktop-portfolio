@@ -232,6 +232,9 @@ void main() {
       'supportsExactEdit': true,
       'supportsReadRange': true,
     });
+    expect(server.requests[2].path,
+        '/api/system/sandbox-policy/runtime/desktop/acknowledge');
+    expect((server.requests[2].body as Map)['deviceId'], 'device-1');
     final call = calls.single;
     expect(call.callId, 'call-1');
     expect(call.executionId, 'execution-1');
@@ -241,10 +244,10 @@ void main() {
     expect(call.toolCode, 'sys.read');
     expect(call.arguments, {'path': 'README.md', 'startLine': 2, 'endLine': 3});
     expect(call.expiresAt, DateTime.utc(2026, 11, 19, 8));
-    expect(server.requests[2].path, '/api/desktop/devices/device-1/calls');
-    expect(server.requests[3].path,
+    expect(server.requests[3].path, '/api/desktop/devices/device-1/calls');
+    expect(server.requests[4].path,
         '/api/desktop/devices/device-1/calls/call-1/result');
-    expect(server.requests[3].body, {'success': true, 'output': '项目说明'});
+    expect(server.requests[4].body, {'success': true, 'output': '项目说明'});
     expect(server.requests.last.method, 'DELETE');
     expect(server.requests.last.path, '/api/desktop/devices/device-1');
     expect(

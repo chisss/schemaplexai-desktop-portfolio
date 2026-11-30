@@ -65,12 +65,23 @@ class _ShellOutput {
 class LocalToolExecutor {
   LocalToolExecutor(this.workspace,
       {this.workspaceId = 'local',
-      this.commandTimeout = const Duration(seconds: 60)});
+      this.commandTimeout = const Duration(seconds: 60),
+      int? localProxyPort})
+      : _localProxyPort = localProxyPort ??
+            int.tryParse(
+                Platform.environment['SCHEMAPLEX_LOCAL_PROXY_PORT'] ?? '');
   final Directory workspace;
   final String workspaceId;
   final Duration commandTimeout;
+  final int? _localProxyPort;
   static const _maxBytes = 1024 * 1024;
   static const _maxOutput = 24000;
+  static const _contentPathTools = {
+    'sys.read',
+    'sys.write',
+    'sys.edit',
+    'sys.grep',
+  };
   static final _sourceLine = RegExp(r'[^\r\n]*(?:\r\n?|\n)|[^\r\n]+$');
   final Map<String, _PreparedCall> _prepared = {};
   final Map<String, LocalToolResult> _results = {};
@@ -80,8 +91,13 @@ class LocalToolExecutor {
   bool _cancelled = false;
   static const _sandbox = '/usr/bin/sandbox-exec';
 
-  bool get supportsAutomaticShell =>
-      Platform.isMacOS && File(_sandbox).existsSync();
+  bool get supportsAutomaticShell {
+    final localProxyPort = _localProxyPort;
+    return Platform.isMacOS &&
+        File(_sandbox).existsSync() &&
+        (localProxyPort == null ||
+            (localProxyPort >= 1 && localProxyPort <= 65535));
+  }
 
   Future<String> saveArtifact(String relativePath, String content) async {
     if (_cancelled) throw const FileSystemException('本机执行已停止');
@@ -89,11 +105,7 @@ class LocalToolExecutor {
       throw const FileSystemException('产物超过 1 MiB');
     }
     final path = await _path(relativePath);
-    if (_cancelled) throw const FileSystemException('本机执行已停止');
-    final file = File(path);
-    await file.create(exclusive: true);
-    if (_cancelled) throw const FileSystemException('本机执行已停止');
-    await file.writeAsString(content, flush: true);
+    await _atomicWrite(File(path), utf8.encode(content), createOnly: true);
     return path;
   }
 
@@ -103,11 +115,7 @@ class LocalToolExecutor {
       throw const FileSystemException('产物超过 32 MiB');
     }
     final path = await _path(relativePath);
-    if (_cancelled) throw const FileSystemException('本机执行已停止');
-    final file = File(path);
-    await file.create(exclusive: true);
-    if (_cancelled) throw const FileSystemException('本机执行已停止');
-    await file.writeAsBytes(bytes, flush: true);
+    await _atomicWrite(File(path), bytes, createOnly: true);
     return path;
   }
 
@@ -158,9 +166,14 @@ class LocalToolExecutor {
     if (call.toolCode == 'sys.bash') return _path(workdir, allowRoot: true);
     final path = _argument(call, 'path', fallback: '.');
     _validateRelativePath(path);
-    return _path('$workdir/$path',
+    final resolved = await _path('$workdir/$path',
         allowRoot:
             !['sys.read', 'sys.write', 'sys.edit'].contains(call.toolCode));
+    if (_contentPathTools.contains(call.toolCode) &&
+        _isSensitivePath(resolved)) {
+      throw const FileSystemException('敏感凭据文件禁止通过本机工具读取或搜索');
+    }
+    return resolved;
   }
 
   String _argument(LocalToolCall call, String key, {String? fallback}) {
@@ -258,8 +271,10 @@ class LocalToolExecutor {
         '\n--- 当前文件\n+++ 建议内容\n${_diff(prepared.original!, prepared.replacement!)}',
       'sys.read' || 'sys.stat' => '\n批准后将把读取结果传给企业 Server。',
       'sys.bash' => Platform.isMacOS
-          ? '\n命令在 macOS 系统沙箱中运行，可读写授权目录和独立临时目录，可读取系统及已配置的工具链并联网。请检查完整命令后批准。'
-          : '\n命令使用你的系统权限运行，可访问工作目录之外的资源。请检查完整命令后批准。',
+          ? '\n命令在 macOS Seatbelt 中运行，只能读写授权目录和独立临时目录。${_localProxyPort == null ? '网络默认关闭。' : '联网只能经过每次执行的本地代理端口 $_localProxyPort。'}请检查完整命令后批准。'
+          : Platform.isWindows
+              ? '\nWindows 原生命令需要 MXC ProcessContainer Host；当前设备未通过能力探测，不能执行。'
+              : '\n当前平台没有受支持的桌面 OS 沙箱，不能执行本机命令。',
       _ => '',
     };
     return '${call.toolCode}\n工作目录：${workspace.path}\n参数：$args$detail';
@@ -431,7 +446,7 @@ class LocalToolExecutor {
           throw const FileSystemException('父目录不存在，请先创建目录');
         }
         _validate(call);
-        await file.writeAsString(prepared.replacement!, flush: true);
+        await _atomicWrite(file, utf8.encode(prepared.replacement!));
         return '已保存 ${call.arguments['path']}';
       case 'sys.mkdir':
         await Directory(target).create(recursive: true);
@@ -479,6 +494,9 @@ class LocalToolExecutor {
       }
       final name = entry.uri.pathSegments.where((v) => v.isNotEmpty).last;
       if (name.startsWith('.') || entry is! File) continue;
+      if (call.toolCode == 'sys.grep' && _isSensitivePath(entry.path)) {
+        continue;
+      }
       if (call.toolCode == 'sys.glob') {
         if (glob.hasMatch(name)) hits.add(name);
       } else {
@@ -504,18 +522,15 @@ class LocalToolExecutor {
     final command = _argument(call, 'command');
     final process = Platform.isMacOS
         ? await _startSandbox(call, target, command)
-        : await Process.start(
-            Platform.isWindows ? 'powershell.exe' : '/bin/sh',
-            Platform.isWindows
-                ? ['-NoProfile', '-NonInteractive', '-Command', command]
-                : ['-c', command],
-            workingDirectory: target,
-            runInShell: false);
+        : Platform.isWindows
+            ? throw UnsupportedError(
+                'Windows 原生 Shell 需要 MXC ProcessContainer Host，当前设备未启用')
+            : throw UnsupportedError('当前平台没有受支持的桌面 OS 沙箱');
     final remaining = call.expiresAt.difference(DateTime.now());
     final timeout = remaining < commandTimeout ? remaining : commandTimeout;
     _processes.add(process);
     if (_cancelled) {
-      process.kill(ProcessSignal.sigkill);
+      unawaited(_killProcessTree(process));
       _processes.remove(process);
       throw const FileSystemException('本机执行已停止');
     }
@@ -531,9 +546,10 @@ class LocalToolExecutor {
     final stderrDone = stderr.asFuture<void>();
     try {
       final exit = await process.exitCode.timeout(timeout, onTimeout: () {
-        process.kill(ProcessSignal.sigkill);
+        unawaited(_killProcessTree(process));
         throw TimeoutException('本机命令已超时');
       });
+      await _killProcessTree(process);
       await Future.wait([stdoutDone, stderrDone])
           .timeout(const Duration(seconds: 2));
       return jsonEncode({
@@ -547,8 +563,62 @@ class LocalToolExecutor {
       await stdout.cancel();
       await stderr.cancel();
       _processes.remove(process);
+      await _killProcessTree(process);
     }
   }
+
+  Future<List<String>> _sessionShellArgs(String command) async {
+    const wrapperName = 'schemaplex-local-command';
+    final shell = <String>[
+      '/bin/sh',
+      '-c',
+      _wrapCommand(),
+      wrapperName,
+      command,
+    ];
+    if (await File('/usr/bin/perl').exists()) {
+      return [
+        '/usr/bin/perl',
+        '-MPOSIX=setsid',
+        '-e',
+        r'setsid() or die "setsid failed: $!"; exec @ARGV or die "exec failed: $!";',
+        '--',
+        ...shell,
+      ];
+    }
+    if (await File('/usr/bin/python3').exists()) {
+      return [
+        '/usr/bin/python3',
+        '-c',
+        'import os,sys; os.setsid(); os.execv(sys.argv[1],sys.argv[1:])',
+        ...shell,
+      ];
+    }
+    for (final setsid in const ['/usr/bin/setsid', '/bin/setsid']) {
+      if (await File(setsid).exists()) {
+        return [setsid, '--wait', ...shell];
+      }
+    }
+    throw const FileSystemException('无法建立独立 Unix 进程组，已拒绝执行本机命令');
+  }
+
+  String _wrapCommand() => r'''
+cleanup_jobs() {
+  children=$(jobs -p)
+  if [ -n "$children" ]; then
+    /bin/kill -TERM $children 2>/dev/null || true
+    sleep 0.2
+    /bin/kill -KILL $children 2>/dev/null || true
+  fi
+}
+trap cleanup_jobs EXIT HUP INT TERM
+/bin/sh -c "$1" &
+child=$!
+wait "$child"
+status=$?
+trap - EXIT HUP INT TERM
+exit "$status"
+''';
 
   Future<Process> _startSandbox(
       LocalToolCall call, String target, String command) async {
@@ -564,6 +634,13 @@ class LocalToolExecutor {
       'GIT_CONFIG_GLOBAL': '/dev/null',
       'GIT_CEILING_DIRECTORIES': Directory(root).parent.path,
     };
+    if (_localProxyPort != null) {
+      final proxy = 'http://127.0.0.1:$_localProxyPort';
+      environment['HTTP_PROXY'] = proxy;
+      environment['HTTPS_PROXY'] = proxy;
+      environment['ALL_PROXY'] = proxy;
+      environment['NO_PROXY'] = '';
+    }
     const toolchain = {
       'JAVA_HOME': 'SCHEMAPLEX_LOCAL_JAVA_HOME',
       'MAVEN_HOME': 'SCHEMAPLEX_LOCAL_MAVEN_HOME',
@@ -580,6 +657,7 @@ class LocalToolExecutor {
       '/System/Volumes/Preboot/Cryptexes/OS',
       '/Library/Developer/CommandLineTools/usr',
       '/private/etc/ssl',
+      '/private/var/select',
     ];
     for (final entry in toolchain.entries) {
       final configured = Platform.environment[entry.value];
@@ -611,30 +689,51 @@ class LocalToolExecutor {
         .map((path) => '(subpath ${jsonEncode(path)})')
         .join(' ');
     // 子进程继承文件边界，命令不能通过切换目录访问上级仓库。
+    final denied = await _desktopDeniedPaths(root);
+    final deniedRules = denied
+        .map((path) => '(subpath ${jsonEncode(path)})')
+        .join(' ');
+    final metadataAncestors = <String>{'/'};
+    for (final path in [root, homePath]) {
+      var current = Directory(path).parent;
+      while (current.path != current.parent.path) {
+        metadataAncestors.add(current.path);
+        current = current.parent;
+      }
+    }
+    final metadataRules = metadataAncestors
+        .map((path) => '(literal ${jsonEncode(path)})')
+        .join(' ');
+    final networkRule = _localProxyPort == null
+        ? ''
+        : '''
+      (allow network-outbound (remote ip "localhost:$_localProxyPort"))
+    ''';
     final profile = '''
       (version 1)
       (deny default)
       (allow process-fork)
       (allow process-exec $directories)
+      (allow signal (target same-sandbox))
       (allow sysctl-read)
       (allow file-read* $directories (literal "/") (literal "/dev/null")
         (literal "/dev/random") (literal "/dev/urandom")
         (literal "/private/etc/hosts") (literal "/private/etc/resolv.conf"))
-      (allow file-read-metadata)
+      (allow file-read-metadata $metadataRules $directories)
       (allow file-write* $writable (literal "/dev/null"))
-      (allow network-outbound (remote ip))
-      (allow network-outbound (remote unix-socket
-        (path-literal "/private/var/run/mDNSResponder")))
-      (allow mach-lookup
-        (global-name "com.apple.mDNSResponder")
-        (global-name "com.apple.SystemConfiguration.configd"))
+      (allow file-read* (literal "/private/var/select/sh"))
+      (deny file-write*
+        (subpath ${jsonEncode('$root/.git')}))
+      (deny file-read* file-read-metadata $deniedRules)
+      $networkRule
     ''';
     _validate(call);
     if (await _callPath(call) != target) {
       throw const FileSystemException('授权路径已变化');
     }
     _validate(call);
-    return Process.start(_sandbox, ['-p', profile, '/bin/sh', '-c', command],
+    final sessionArgs = await _sessionShellArgs(command);
+    return Process.start(_sandbox, ['-p', profile, ...sessionArgs],
         workingDirectory: target,
         environment: environment,
         includeParentEnvironment: false);
@@ -644,11 +743,30 @@ class LocalToolExecutor {
       ? text
       : '${_utf16Prefix(text, _maxOutput)}\n[已截断]';
 
+  Future<List<String>> _desktopDeniedPaths(String root) async {
+    final denied = <String>{
+      '$root/.git/hooks',
+      '$root/.ssh',
+      '$root/.aws',
+      '$root/.kube',
+      '$root/.docker',
+    };
+    await for (final entity in Directory(root).list(followLinks: false)) {
+      final name = entity.uri.pathSegments.where((v) => v.isNotEmpty).last;
+      if (name == '.env' ||
+          name.startsWith('.env.') ||
+          _isSensitivePath(entity.path)) {
+        denied.add(entity.path);
+      }
+    }
+    return denied.toList(growable: false);
+  }
+
   void cancelAll() {
     _cancelled = true;
     _prepared.clear();
     for (final process in _processes) {
-      process.kill(ProcessSignal.sigkill);
+      unawaited(_killProcessTree(process));
     }
     final shellHome = _shellHome;
     if (shellHome != null) unawaited(_deleteShellHome(shellHome));
@@ -659,6 +777,129 @@ class LocalToolExecutor {
       await (await shellHome).delete(recursive: true);
     } on FileSystemException {
       // 清理已删除或不可用的缓存目录时无需打断登录退出。
+    }
+  }
+
+  Future<void> _atomicWrite(File target, List<int> bytes,
+      {bool createOnly = false}) async {
+    if (_cancelled) throw const FileSystemException('本机执行已停止');
+    if (createOnly && await target.exists()) {
+      throw const FileSystemException('目标文件已存在');
+    }
+    final parent = target.parent;
+    if (!await parent.exists()) {
+      throw const FileSystemException('父目录不存在，请先创建目录');
+    }
+    final name = target.uri.pathSegments.where((v) => v.isNotEmpty).last;
+    final temp = File(
+        '${parent.path}${Platform.pathSeparator}.$name.tmp-${DateTime.now().microsecondsSinceEpoch}');
+    try {
+      final sink = temp.openWrite(mode: FileMode.writeOnly);
+      sink.add(bytes);
+      await sink.flush();
+      await sink.close();
+      if (_cancelled) throw const FileSystemException('本机执行已停止');
+      if (createOnly && await target.exists()) {
+        throw const FileSystemException('目标文件已存在');
+      }
+      await temp.rename(target.path);
+    } finally {
+      if (await temp.exists()) {
+        await temp.delete();
+      }
+    }
+  }
+
+  bool _isSensitivePath(String path) {
+    final segments = path
+        .replaceAll('\\', '/')
+        .split('/')
+        .where((value) => value.isNotEmpty)
+        .map((value) => value.toLowerCase())
+        .toList();
+    final name = segments.isEmpty ? '' : segments.last;
+    const sensitiveDirectories = {
+      '.ssh',
+      '.aws',
+      '.gnupg',
+      '.azure',
+      '.kube',
+      '.docker',
+    };
+    if (segments.any(sensitiveDirectories.contains)) return true;
+    if (name == '.env' ||
+        name.startsWith('.env.') ||
+        name == '.netrc' ||
+        name == '.npmrc' ||
+        name == '.pypirc' ||
+        name == 'credentials' ||
+        name == 'credentials.json' ||
+        name == 'auth.json' ||
+        name == 'id_rsa' ||
+        name == 'id_ed25519' ||
+        name.endsWith('.pem') ||
+        name.endsWith('.key') ||
+        name.endsWith('.p12') ||
+        name.endsWith('.pfx')) {
+      return true;
+    }
+    return false;
+  }
+
+  Future<void> _killProcessTree(Process process) async {
+    if (Platform.isWindows) {
+      await Process.run('taskkill', ['/PID', '${process.pid}', '/T', '/F']);
+      return;
+    }
+    try {
+      final term =
+          await Process.run('/bin/kill', ['-TERM', '--', '-${process.pid}']);
+      await Future<void>.delayed(const Duration(milliseconds: 250));
+      final force =
+          await Process.run('/bin/kill', ['-KILL', '--', '-${process.pid}']);
+      if (term.exitCode == 0 || force.exitCode == 0) {
+        process.kill(ProcessSignal.sigkill);
+        return;
+      }
+      await _killProcessTreeBySnapshot(process);
+    } on ProcessException {
+      await _killProcessTreeBySnapshot(process);
+    }
+  }
+
+  Future<void> _killProcessTreeBySnapshot(Process process) async {
+    try {
+      final listing = await Process.run('ps', ['-axo', 'pid=,ppid=']);
+      final children = <int, List<int>>{};
+      for (final line in LineSplitter.split(listing.stdout.toString())) {
+        final parts = line.trim().split(RegExp(r'\s+'));
+        if (parts.length != 2) continue;
+        final pid = int.tryParse(parts[0]);
+        final ppid = int.tryParse(parts[1]);
+        if (pid != null && ppid != null) {
+          children.putIfAbsent(ppid, () => []).add(pid);
+        }
+      }
+      final descendants = <int>[];
+      void collect(int parent) {
+        for (final child in children[parent] ?? const <int>[]) {
+          collect(child);
+          descendants.add(child);
+        }
+      }
+
+      collect(process.pid);
+      for (final pid in descendants) {
+        await Process.run('/bin/kill', ['-TERM', '$pid']);
+      }
+      process.kill(ProcessSignal.sigterm);
+      await Future<void>.delayed(const Duration(milliseconds: 250));
+      for (final pid in descendants) {
+        await Process.run('/bin/kill', ['-KILL', '$pid']);
+      }
+      process.kill(ProcessSignal.sigkill);
+    } on ProcessException {
+      process.kill(ProcessSignal.sigkill);
     }
   }
 }

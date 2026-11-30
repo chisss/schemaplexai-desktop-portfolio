@@ -236,7 +236,18 @@ class ServerApi {
       'supportsExactEdit': true,
       'supportsReadRange': true,
     }) as Map;
-    return data['deviceId'] as String;
+    final deviceId = data['deviceId'] as String;
+    final backend = Platform.isMacOS
+        ? 'MACOS_SEATBELT'
+        : Platform.isWindows
+            ? 'WINDOWS_MXC'
+            : 'UNSUPPORTED';
+    await _request(
+      'POST',
+      '/system/sandbox-policy/runtime/desktop/acknowledge',
+      body: {'deviceId': deviceId, 'backend': backend},
+    );
+    return deviceId;
   }
 
   Future<List<LocalToolCall>> pendingTools(String deviceId) async =>
