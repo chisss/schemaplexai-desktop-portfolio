@@ -1154,6 +1154,10 @@ class _EmployeeChatState extends State<EmployeeChat> {
     final seconds = elapsed == null ? null : elapsed ~/ 1000;
     final completed = const {'completed', 'completed_with_fallback'}
         .contains(turn['state']?.toString().toLowerCase());
+    final securityDecision = turn['securityDecision']?.toString();
+    final securityIncident = turn['securityIncidentId']?.toString();
+    final securityMessage = turn['securityMessage']?.toString();
+    final securityPauseReason = turn['securityPauseReason']?.toString();
     final message = Align(
         key: ValueKey(turn['id'] ?? execution),
         child: ConstrainedBox(
@@ -1187,10 +1191,45 @@ class _EmployeeChatState extends State<EmployeeChat> {
                             : null,
                         onStateChanged: _load,
                       ),
+                    if (securityDecision != null)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 10),
+                        child: Card(
+                          color: securityDecision == 'block'
+                              ? scheme.errorContainer
+                              : scheme.secondaryContainer,
+                          child: Padding(
+                            padding: const EdgeInsets.all(12),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  securityDecision == 'block'
+                                      ? '安全策略已阻断本次交付'
+                                      : securityPauseReason == 'SECURITY_REVIEW'
+                                          ? '安全复核中'
+                                          : '等待安全处理',
+                                  style: const TextStyle(
+                                      fontWeight: FontWeight.w600),
+                                ),
+                                if (securityMessage != null) ...[
+                                  const SizedBox(height: 4),
+                                  Text(securityMessage),
+                                ],
+                                if (securityIncident != null) ...[
+                                  const SizedBox(height: 4),
+                                  SelectableText('事件：$securityIncident'),
+                                ],
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
                     if (turn['state'] == 'completed_with_fallback')
                       const EmployeeMessage('降级完成'),
                     if (output != null &&
                         output.isNotEmpty &&
+                        completed &&
                         !_hiddenReplies.contains(id)) ...[
                       const SizedBox(height: 12),
                       MarkdownBody(data: output, selectable: true),

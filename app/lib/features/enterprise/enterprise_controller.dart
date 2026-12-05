@@ -15,12 +15,14 @@ const _benchmarkToolTiming =
 class EnterpriseTask {
   EnterpriseTask(
       {required this.agent, required this.prompt, required this.receipt})
-      : status = receipt.status;
+      : status = receipt.status,
+        governanceDecision = receipt.governanceDecision;
 
   final AgentSummary agent;
   final String prompt;
   final ExecutionReceipt receipt;
   String status;
+  GovernanceDecision? governanceDecision;
   String output = '';
   List<Map<String, dynamic>> logs = [];
   bool loaded = false;
@@ -28,7 +30,7 @@ class EnterpriseTask {
   bool submittingApproval = false;
 
   ExecutionStatus get executionStatus => ExecutionStatus(status);
-  bool get running => !executionStatus.terminal;
+  bool get running => !executionStatus.terminal && !executionStatus.waiting;
 }
 
 class LocalOperation {
@@ -657,20 +659,38 @@ class EnterpriseController extends ChangeNotifier {
       if (!_ensureSession(api, generation)) return;
       // 已领取的工具通过独立的服务端核验，无需等待状态与日志查询。
       _dispatchAutomaticTool();
-      for (final task in tasks.where((t) => t.running || !t.loaded).toList()) {
+      for (final task in tasks
+          .where((t) => t.running || !t.loaded || t.executionStatus.waiting)
+          .toList()) {
         final snapshot =
             await api.execution(task.agent.id, task.receipt.executionId);
         if (!_ensureSession(api, generation)) return;
         task.status = '${snapshot['status'] ?? task.status}';
+        final securityReview =
+            snapshot['securityReview'] ?? snapshot['securityDecision'];
+        if (securityReview is Map) {
+          task.governanceDecision = GovernanceDecision.fromJson(
+              Map<String, dynamic>.from(securityReview));
+        } else if (securityReview is String && securityReview.isNotEmpty) {
+          task.governanceDecision = GovernanceDecision(verdict: securityReview);
+        } else if (!task.executionStatus.waiting &&
+            !task.executionStatus.securityBlocked &&
+            task.governanceDecision?.blocked != true &&
+            task.governanceDecision?.paused != true) {
+          task.governanceDecision = null;
+        }
         if (!task.running &&
             task.receipt.executionId == _activeLocalExecutionId) {
           _terminateLocalCalls();
         }
         final approval = snapshot['pendingApproval'];
-        task.pendingApproval = task.running && approval is Map
-            ? Map<String, dynamic>.from(approval)
-            : null;
-        final output = snapshot['outputResult'] ?? snapshot['errorMessage'];
+        task.pendingApproval =
+            approval is Map ? Map<String, dynamic>.from(approval) : null;
+        final normalizedStatus = task.status.toLowerCase();
+        final deliverable = normalizedStatus == 'completed' ||
+            normalizedStatus == 'completed_with_fallback';
+        final output =
+            deliverable ? snapshot['outputResult'] : snapshot['errorMessage'];
         if (output != null) {
           task.output = output is String
               ? output

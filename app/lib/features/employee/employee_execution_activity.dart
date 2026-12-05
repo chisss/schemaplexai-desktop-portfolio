@@ -146,11 +146,20 @@ class _EmployeeExecutionActivityState extends State<EmployeeExecutionActivity> {
       case 'FAILED':
       case 'CANCELLED':
       case 'BLOCKED':
+      case 'BLOCKED_BY_SECURITY':
+      case 'BLOCKED_BY_BUDGET':
       case 'PAUSED':
+      case 'SECURITY_WARN':
+      case 'TOOL_POLICY_DENIED':
       case 'REQUIRE_INPUT':
       case 'APPROVAL_REQUIRED':
+      case 'FAILED_FINAL':
+      case 'FALLBACK_USED':
       case 'RESUMED':
         widget.onStateChanged();
+      default:
+        // 未识别事件不推断成功；断流或未知语义都回读服务端权威快照。
+        unawaited(_readSnapshot());
     }
   }
 

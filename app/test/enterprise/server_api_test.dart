@@ -148,6 +148,36 @@ void main() {
     expect(server.requests.last.body, {'prompt': '整理客户反馈'});
   });
 
+  test('执行回执保留结构化安全复核身份与允许动作', () async {
+    await server.signIn();
+    server.responder = (request, captured) => _respond(request, {
+          'executionId': 'execution-secure',
+          'conversationId': 'conversation-secure',
+          'status': 'paused',
+          'securityDecision': {
+            'decisionId': 'dec-1',
+            'decision': 'pause',
+            'incidentId': 'incident-1',
+            'traceId': 'trace-1',
+            'message': '该操作需要管理员复核',
+            'dispatchStatus': 'NOT_DISPATCHED',
+            'pauseReason': 'SECURITY_REVIEW',
+            'allowedActions': ['APPROVE_ONCE', 'REJECT'],
+            'reasonCodes': ['workspace-write-guard'],
+          },
+        });
+
+    final receipt = await server.api.executeAgent('agent-1', '写入受保护文件');
+    final decision = receipt.governanceDecision;
+
+    expect(decision, isNotNull);
+    expect(decision!.paused, isTrue);
+    expect(decision.incidentId, 'incident-1');
+    expect(decision.decisionId, 'dec-1');
+    expect(decision.reasonCode, 'workspace-write-guard');
+    expect(decision.allowedActions, ['APPROVE_ONCE', 'REJECT']);
+  });
+
   test('空任务在发出网络请求前拒绝', () async {
     await server.signIn();
     final requestCount = server.requests.length;

@@ -119,7 +119,7 @@ class _TaskBrowserState extends State<TaskBrowser> {
       return matches &&
           switch (_filter) {
             '进行中' => task.running,
-            '已结束' => !task.running,
+            '已结束' => task.executionStatus.terminal,
             '需处理' =>
               task.executionStatus.waiting || task.pendingApproval != null,
             _ => true,
@@ -228,6 +228,31 @@ class TaskDetailView extends StatelessWidget {
             icon: Icons.person_outline,
             child: SelectableText(task.prompt)),
         const SizedBox(height: 20),
+        if (task.governanceDecision != null) ...[
+          WorkspacePanel(
+            title: task.governanceDecision!.blocked ? '安全阻断' : '安全复核',
+            icon: task.governanceDecision!.blocked
+                ? Icons.gpp_bad_outlined
+                : Icons.verified_user_outlined,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(task.governanceDecision!.message ?? '该操作未通过安全治理检查'),
+                const SizedBox(height: 8),
+                Wrap(spacing: 12, runSpacing: 8, children: [
+                  if (task.governanceDecision!.incidentId != null)
+                    SelectableText('事件：${task.governanceDecision!.incidentId}'),
+                  SelectableText(
+                      '执行状态：${task.governanceDecision!.dispatchStatus ?? 'UNKNOWN'}'),
+                  if (task.governanceDecision!.allowedActions.isNotEmpty)
+                    Text(
+                        '可用动作：${task.governanceDecision!.allowedActions.join(' / ')}'),
+                ]),
+              ],
+            ),
+          ),
+          const SizedBox(height: 20),
+        ],
         if (approval != null) ...[approval!, const SizedBox(height: 20)],
         WorkspacePanel(
             title: 'Agent 产出',

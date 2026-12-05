@@ -752,7 +752,8 @@ void main() {
     expect(controller.tasks.single.prompt, '此前的任务');
     await controller.refresh();
     final task = controller.tasks.single;
-    expect(task.running, isTrue);
+    expect(task.running, isFalse);
+    expect(task.executionStatus.waiting, isTrue);
     expect(task.pendingApproval!['approvalId'], 'approval-1');
     await controller.decideServerApproval(task, 'approve_always');
     expect(api.approvals, isEmpty);
@@ -813,6 +814,78 @@ void main() {
     expect(controller.error, contains('登录已过期'));
     expect(executor.cancelled, isTrue);
     expect(executor.runs, 0);
+  });
+
+  test('字符串安全状态在后续轮询中仍进入类型化投影', () async {
+    final api = _FakeApi()
+      ..snapshot = {'status': 'paused', 'securityDecision': 'pause'};
+    final controller = _controller(api);
+    addTearDown(controller.dispose);
+    await controller.connect('http://localhost/api', 'employee', 'password');
+    await controller.sendPrompt('需要安全复核的任务');
+
+    await controller.refresh();
+
+    expect(controller.selectedTask!.governanceDecision?.verdict, 'pause');
+    expect(controller.selectedTask!.executionStatus.securityPaused, isTrue);
+  });
+
+  test('failed+block 后续轮询仍保留安全详情', () async {
+    final api = _FakeApi()
+      ..snapshot = {
+        'status': 'blocked_by_security',
+        'securityDecision': {
+          'decision': 'block',
+          'incidentId': 'incident-block',
+          'message': '命中安全策略',
+        },
+      };
+    final controller = _controller(api);
+    addTearDown(controller.dispose);
+    await controller.connect('http://localhost/api', 'employee', 'password');
+    await controller.sendPrompt('需要阻断的任务');
+    await controller.refresh();
+
+    api.snapshot = {'status': 'failed'};
+    await controller.refresh();
+
+    expect(controller.selectedTask!.governanceDecision?.verdict, 'block');
+    expect(
+        controller.selectedTask!.governanceDecision?.incidentId,
+        'incident-block');
+  });
+
+  test('安全暂停撤销尚未执行的本机调用', () async {
+    final api = _FakeApi()..snapshot = {'status': 'running'};
+    final executor = _FakeExecutor();
+    final controller = _controller(api, executor: executor);
+    addTearDown(controller.dispose);
+    await controller.connect('http://localhost/api', 'employee', 'password');
+    await controller.authorizeWorkspace(Directory.systemTemp.path);
+    await controller.sendPrompt('写入受保护文件');
+    final call = _call();
+    api.calls = [call];
+    await controller.refresh();
+    await controller.preview(call);
+    expect(controller.pendingTools, hasLength(1));
+
+    api.snapshot = {
+      'status': 'paused',
+      'securityReview': {
+        'decision': 'pause',
+        'incidentId': 'incident-1',
+        'pauseReason': 'SECURITY_REVIEW',
+        'dispatchStatus': 'NOT_DISPATCHED',
+      },
+    };
+    await controller.refresh();
+
+    expect(controller.pendingTools, isEmpty);
+    expect(executor.cancelled, isTrue);
+    expect(executor.runs, 0);
+    expect(controller.selectedTask!.executionStatus.securityPaused, isTrue);
+    expect(
+        controller.selectedTask!.governanceDecision?.incidentId, 'incident-1');
   });
 
   test('Web cancellation detected by preflight prevents a local write',

@@ -508,8 +508,15 @@ while :; do sleep 1; done
     expect(result.success, isFalse);
     expect(result.error, contains('超时'));
 
-    await Future<void>.delayed(const Duration(milliseconds: 700));
-    final child = int.parse(await File('${root.path}/late.pid').readAsString());
+    final latePid = File('${root.path}/late.pid');
+    for (var attempt = 0; attempt < 30; attempt++) {
+      if (await latePid.exists() &&
+          (await latePid.readAsString()).trim().isNotEmpty) {
+        break;
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    }
+    final child = int.parse((await latePid.readAsString()).trim());
     final probe = await Process.run('/bin/kill', ['-0', '$child']);
     expect(probe.exitCode, isNot(0), reason: '终止期间新 fork 的进程 $child 仍存活');
   });

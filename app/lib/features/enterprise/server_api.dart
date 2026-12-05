@@ -29,14 +29,65 @@ class AgentSummary {
   final String description;
 }
 
+class GovernanceDecision {
+  const GovernanceDecision({
+    required this.verdict,
+    this.decisionId,
+    this.incidentId,
+    this.reasonCode,
+    this.traceId,
+    this.message,
+    this.dispatchStatus,
+    this.pauseReason,
+    this.allowedActions = const [],
+  });
+
+  final String verdict;
+  final String? decisionId;
+  final String? incidentId;
+  final String? reasonCode;
+  final String? traceId;
+  final String? message;
+  final String? dispatchStatus;
+  final String? pauseReason;
+  final List<String> allowedActions;
+
+  bool get blocked => const {'block', 'error', 'unknown'}.contains(verdict);
+  bool get paused =>
+      const {'pause', 'require_approval'}.contains(verdict) ||
+      pauseReason == 'SECURITY_REVIEW';
+
+  factory GovernanceDecision.fromJson(Map<String, dynamic> json) {
+    final reasonCodes = json['reasonCodes'];
+    final actions = json['allowedActions'];
+    return GovernanceDecision(
+      verdict: '${json['decision'] ?? json['verdict'] ?? 'unknown'}',
+      decisionId: json['decisionId']?.toString(),
+      incidentId: json['incidentId']?.toString(),
+      reasonCode: reasonCodes is List && reasonCodes.isNotEmpty
+          ? reasonCodes.first.toString()
+          : null,
+      traceId: json['traceId']?.toString(),
+      message: (json['message'] ?? json['userMessage'])?.toString(),
+      dispatchStatus: json['dispatchStatus']?.toString(),
+      pauseReason: json['pauseReason']?.toString(),
+      allowedActions: actions is List
+          ? actions.map((value) => value.toString()).toList()
+          : const [],
+    );
+  }
+}
+
 class ExecutionReceipt {
   const ExecutionReceipt(
       {required this.executionId,
       required this.conversationId,
-      required this.status});
+      required this.status,
+      this.governanceDecision});
   final String executionId;
   final String conversationId;
   final String status;
+  final GovernanceDecision? governanceDecision;
 }
 
 class LocalToolCall {
@@ -184,10 +235,16 @@ class ServerApi {
           'desktopWorkspaceId': workspaceId,
         },
     }) as Map;
+    final securityDecision =
+        data['securityDecision'] ?? data['governanceDecision'];
     return ExecutionReceipt(
         executionId: data['executionId'] as String,
         conversationId: data['conversationId'] as String? ?? '',
-        status: data['status'] as String? ?? 'queued');
+        status: data['status'] as String? ?? 'queued',
+        governanceDecision: securityDecision is Map
+            ? GovernanceDecision.fromJson(
+                Map<String, dynamic>.from(securityDecision))
+            : null);
   }
 
   Future<Map<String, dynamic>> execution(
